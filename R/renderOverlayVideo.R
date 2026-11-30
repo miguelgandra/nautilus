@@ -98,7 +98,8 @@
 #'   directory for diagnosis (default `FALSE`).
 #' @param verbose How much detail to print: `0`/`"quiet"`, `1`/`"normal"`, or `2`/`"detailed"`
 #'   (default). Normal and detailed output include separate progress indicators for dashboard-frame
-#'   rendering and FFmpeg composition when the console supports live progress output.
+#'   rendering and FFmpeg composition when the console supports live progress output. Detailed output
+#'   prints each FFmpeg call as runnable R code. Use `keep.temp = TRUE` to replay it in the same session.
 #' @param motion `NULL` (default) for a rigid model, or [overlayMotionControl()] to enable schematic
 #'   animation. Requires a full orientation model module in a presentation dashboard; animation is
 #'   unavailable in validation dashboards or when `orientation = "dials"`.
@@ -236,8 +237,9 @@
 #' source dimensions. The source video frame rate is retained, while dashboard graphics are updated at
 #' `overlay.fps`. Source audio is included in the rendered interval where present.
 #'
-#' Rendering requires the \pkg{av} package and an FFmpeg executable on the system path. Beside mode stores
-#' the dashboard temporarily as a compact video. Overlay mode stores transparent PNG frames so their
+#' Rendering requires the \pkg{av} and \pkg{processx} (>= 3.5.3) packages and an FFmpeg executable on the system path.
+#' Beside mode stores the dashboard as a compact video, or as PNG frames when the temporary directory
+#' contains a percent sign. Overlay mode stores transparent PNG frames so their
 #' alpha channel is preserved until the final FFmpeg composition. Temporary material is removed after a
 #' successful or failed render unless `keep.temp = TRUE`.
 #'
@@ -398,8 +400,7 @@ renderOverlayVideo <- function(video,
   motion <- .resolveOverlayMotion(motion, data, prepared.model)
 
   # heavy dependencies (checked only once the inputs are known good)
-  if (!requireNamespace("av", quietly = TRUE)) .abort("The {.pkg av} package is required: {.code install.packages('av')}.")
-  ffmpeg <- .ffmpegBin()
+  ffmpeg <- .overlayFfmpegBin()
 
   # probe the source video (dimensions, frame rate, duration)
   info <- av::av_video_info(video)
@@ -479,14 +480,20 @@ renderOverlayVideo <- function(video,
   # normal (down-scaled) resolution - the main readability lever
   ps <- max(14L, as.integer(round(min(panel_w, panel_h) / 30)))
 
+  preferred_encoders <- switch(codec, hevc = c("hevc_videotoolbox", "libx265"),
+                                      h264 = c("h264_videotoolbox", "libx264"))
+  encoders <- intersect(preferred_encoders, .ffmpegVideoEncoders(ffmpeg))
+  if (!length(encoders))
+    .abort("No supported {.val {codec}} encoder in {.path {ffmpeg}}. Expected {.or {.val {preferred_encoders}}}.")
+
   if (lvl >= 1L) .log_detail(lvl, sprintf("rendering %s dashboard frame%s at %g fps", .formatLargeNumber(n_frames),
                                           if (n_frames != 1) "s" else "", overlay.fps))
   frame_pb <- .log_progress_start(lvl, n_frames, "Rendering dashboard", min.level = 1L)
-  if (composition == "beside") {
-    # Preserve the established disk-efficient route for the default: one compact dashboard video rather
-    # than thousands of images. Alpha is unnecessary because this panel is opaque.
+  # av_capture_graphics() builds its own unescaped png() pattern under tempdir().
+  # Use our escaped sequence for either composition when the parent contains a literal '%'.
+  if (composition == "beside" && !grepl("%", tempdir(), fixed = TRUE)) {
     dashboard_artifact <- tempfile("nautilus-dashboard-", fileext = ".mp4")
-    if (!keep.temp) on.exit(unlink(dashboard_artifact), add = TRUE)
+    if (!keep.temp) on.exit(unlink(dashboard_artifact, expand = FALSE), add = TRUE)
     tryCatch(av::av_capture_graphics(
       expr = {
         for (i in seq_len(n_frames)) {
@@ -501,18 +508,18 @@ renderOverlayVideo <- function(video,
       finally = .log_progress_done(frame_pb))
     dashboard_input <- c("-i", dashboard_artifact)
   } else {
-    # PNG frames are used only where their alpha channel is needed. FFmpeg consumes the sequence directly
-    # in the final composition pass, so the transparent dashboard is never flattened by an intermediate
-    # video codec.
+    # FFmpeg consumes the sequence directly, preserving the alpha channel for overlay mode.
     dashboard_artifact <- tempfile("nautilus-overlay-")
-    dir.create(dashboard_artifact)
-    if (!keep.temp) on.exit(unlink(dashboard_artifact, recursive = TRUE), add = TRUE)
-    frame_pattern <- file.path(dashboard_artifact, "dashboard_%06d.png")
+    if (!dir.create(dashboard_artifact))
+      .abort("Could not create the dashboard frame directory {.path {dashboard_artifact}}.")
+    if (!keep.temp) on.exit(unlink(dashboard_artifact, recursive = TRUE, expand = FALSE), add = TRUE)
+    # Both png() and image2 interpret '%' in the entire path as a format specifier.
+    frame_pattern <- file.path(gsub("%", "%%", dashboard_artifact, fixed = TRUE), "dashboard_%06d.png")
     png_args <- list(filename = frame_pattern, width = panel_w, height = panel_h,
                      bg = theme$canvas, pointsize = ps)
     if (capabilities("cairo")) png_args$type <- "cairo"
     do.call(grDevices::png, png_args)
-    device_open <- TRUE
+    dashboard_device <- grDevices::dev.cur()
     tryCatch({
       for (i in seq_len(n_frames)) {
         fd <- .overlayFrameData(frame.state, i, data)
@@ -521,21 +528,15 @@ renderOverlayVideo <- function(video,
         .log_progress_step(frame_pb)
       }
     }, finally = {
-      if (device_open) grDevices::dev.off()
+      grDevices::dev.off(dashboard_device)
       .log_progress_done(frame_pb)
     })
-    dashboard_input <- c("-framerate", sprintf("%g", overlay.fps), "-start_number", "1", "-i", frame_pattern)
+    dashboard_input <- c("-framerate", sprintf("%g", overlay.fps), "-pattern_type", "sequence",
+                         "-start_number", "1", "-i", frame_pattern)
   }
 
   # ---- one FFmpeg pass: trim, composite, map audio and encode the final output ----
-  # Resolve the codec FAMILY to a concrete encoder (prefer the macOS hardware VideoToolbox encoder),
-  # its rate-control flag, and the container tag. HEVC must be tagged `hvc1` (ffmpeg muxes it as `hev1`
-  # by default, which QuickTime refuses to open); H.264's default `avc1` is already universal.
-  enc <- switch(codec,
-                hevc = if (.hasEncoder("hevc_videotoolbox")) "hevc_videotoolbox" else "libx265",
-                h264 = if (.hasEncoder("h264_videotoolbox")) "h264_videotoolbox" else "libx264")
   tag_arg <- if (codec == "hevc") c("-tag:v", "hvc1")
-  q_arg   <- if (grepl("videotoolbox", enc)) c("-q:v", "60") else c("-crf", as.character(crf))
   if (composition == "beside") {
     stack <- if (side == "right") "[base][ov]hstack=inputs=2[vout]" else "[ov][base]hstack=inputs=2[vout]"
     filt <- sprintf("[0:v]setsar=1[base];[1:v]fps=%g,scale=%d:%d:flags=lanczos,format=rgba,setsar=1[ov];%s",
@@ -546,29 +547,30 @@ renderOverlayVideo <- function(video,
     filt <- sprintf("[0:v]setsar=1[base];[1:v]fps=%g,format=rgba,setsar=1[ov];[base][ov]overlay=x=%s:y=%s:shortest=1:format=auto[vout]",
                     v_fps, xy[1], xy[2])
   }
-  args <- c("-y", "-ss", sprintf("%.3f", seek_secs), "-t", sprintf("%.3f", clip_dur), "-i", video,
-            dashboard_input,
-            "-filter_complex", filt, "-map", "[vout]", "-map", "0:a?", "-t", sprintf("%.3f", clip_dur),
-            "-c:v", enc, q_arg, tag_arg, "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            normalizePath(output, mustWork = FALSE))
-  if (lvl >= 1L) .log_detail(lvl, "compositing with ffmpeg")
-  status <- .runFfmpegWithProgress(ffmpeg, args, clip_dur, lvl)
-  # Listing a VideoToolbox encoder does not guarantee that macOS can open a hardware compression
-  # session at this moment. Fall back once to the corresponding software encoder instead of leaving
-  # behind an empty output file when the hardware is busy or rejects the resolved dimensions.
-  if (status != 0 && grepl("videotoolbox", enc)) {
-    fallback <- if (codec == "hevc") "libx265" else "libx264"
-    if (.hasEncoder(fallback)) {
-      if (lvl >= 1L) .log_detail(lvl, sprintf("hardware encoder unavailable; retrying with %s", fallback))
-      encoder_at <- match("-c:v", args) + 1L
-      quality_at <- match("-q:v", args)
-      args[encoder_at] <- fallback
-      args[quality_at] <- "-crf"
-      args[quality_at + 1L] <- as.character(crf)
-      status <- .runFfmpegWithProgress(ffmpeg, args, clip_dur, lvl)
+  input_args <- c("-y", "-ss", sprintf("%.3f", seek_secs), "-t", sprintf("%.3f", clip_dur),
+                  "-i", normalizePath(video, winslash = "/"), dashboard_input,
+                  "-filter_complex", filt, "-map", "[vout]", "-map", "0:a?", "-t", sprintf("%.3f", clip_dur))
+  destination <- file.path(normalizePath(dirname(output), winslash = "/"), basename(output))
+  failures <- character()
+  for (i in seq_along(encoders)) {
+    enc <- encoders[i]
+    quality <- if (endsWith(enc, "_videotoolbox")) c("-q:v", "60") else c("-crf", as.character(crf))
+    args <- c(input_args, "-c:v", enc, quality, tag_arg, "-pix_fmt", "yuv420p",
+              "-movflags", "+faststart", destination)
+    result <- .runFfmpegWithProgress(ffmpeg, args, clip_dur, lvl)
+    if (isTRUE(result$status == 0L) && isTRUE(file.size(destination) > 0)) break
+    reason <- if (nzchar(result$stderr)) result$stderr else "FFmpeg produced no stderr."
+    if (isTRUE(result$status == 0L))
+      reason <- paste("FFmpeg produced a missing or empty output file.", reason, sep = "\n")
+    failures <- c(failures, sprintf("%s (exit status %s)\n%s", enc, result$status, reason))
+    if (i == length(encoders) || isTRUE(result$status == 0L)) {
+      detail <- paste(failures, collapse = "\n")
+      hint <- if (keep.temp) "Retained dashboard input: {.path {dashboard_artifact}}." else
+        "To replay the command, rerun with {.code keep.temp = TRUE} and {.code verbose = 'detailed'}."
+      .abort(c("FFmpeg failed to create the output video (exit status {result$status}).", "{detail}", i = hint))
     }
+    .log_detail(lvl, reason, "\nRetrying with ", encoders[i + 1L])
   }
-  if (status != 0 || !file.exists(output)) .abort("FFmpeg failed to create the output video (exit status {status}).")
 
   if (lvl >= 1L) {
     .log_summary(lvl)

@@ -314,9 +314,12 @@ segments.
 
 The fixed `"validation"` dashboard draws a large 3-D attitude indicator with heading deliberately
 omitted (roll, not heading, is the cue for a handedness check); `"validation-compare"` shows competing
-mappings side by side. `renderOverlayVideo()` needs FFmpeg on the PATH and the **av** package, and takes
-a **single** deployment's data -- pass one element (`tags[[1]]`), not the whole list. At normal and
-detailed verbosity, dashboard rendering and FFmpeg encoding have separate progress indicators.
+mappings side by side. Pass a single deployment (`tags[[1]]`) to `renderOverlayVideo()`.
+Rendering requires FFmpeg on the PATH and the R packages **av** and **processx** (>= 3.5.3).
+Install them with `install.packages(c("av", "processx"))`. Normal and detailed verbosity show
+separate progress indicators for drawing the dashboard and encoding the video. To diagnose a failed
+encode, use `keep.temp = TRUE` and `verbose = "detailed"`. You can paste the printed FFmpeg call into
+the same R session while the dashboard files are still available.
 
 # Part 3 -- Where the two branches meet
 

@@ -119,6 +119,8 @@ optional branches shell out to external tools only when you use them -- **FFmpeg
 re-encoding and overlays, **VLC** for in-R playback, and the R package **tesseract** for
 reading an on-screen video clock. The fine-tuned camera-tag OCR model is downloaded on first
 use (or ahead of time with `installCamOcrModel()`), so nothing large is bundled.
+For video overlays and review clips, also install the R packages **av** and **processx**
+(>= 3.5.3) with `install.packages(c("av", "processx"))`.
 
 ## Processing a deployment, step by step
 

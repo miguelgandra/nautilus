@@ -324,7 +324,8 @@ reach for them:
 
 | Feature | Optional tool |
 |---|---|
-| Video re-encoding / overlay rendering | [FFmpeg](https://ffmpeg.org/) |
+| Video re-encoding | [FFmpeg](https://ffmpeg.org/) |
+| Sensor overlays and video clips from `reviewTagMapping()` | FFmpeg on the system path and the R packages **av** and **processx** (>= 3.5.3). Install the R packages with `install.packages(c("av", "processx"))`. |
 | In-R video playback (`launchVideo()`) | [VLC](https://www.videolan.org/) |
 | Reading a burned-in clock (`getVideoMetadata()`) | R package **tesseract** |
 

@@ -1,5 +1,13 @@
 # nautilus 0.2.0
 
+## Video rendering
+
+* `renderOverlayVideo()` now passes filenames and filter graphs directly to FFmpeg
+  on Windows, macOS and Linux. Video rendering requires the suggested package
+  `processx` (>= 3.5.3) alongside `av`. Failed encodes report FFmpeg's diagnostic
+  output. Use `keep.temp = TRUE` and `verbose = "detailed"` to replay the printed
+  command against the retained dashboard files.
+
 ## Cohort distributions
 
 * `plotDistributions()` gives each contributing deployment equal weight by

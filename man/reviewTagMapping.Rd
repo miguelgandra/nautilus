@@ -148,7 +148,7 @@ Footage and sensors must share a correctly aligned time base. \code{\link[=getVi
 offsets. Deployment list names or file basenames must also match the diagnostic and video IDs.
 Use canonical sensor columns \code{ax/ay/az}, \code{gx/gy/gz} and \code{depth}.
 
-Clip rendering requires the suggested \pkg{av} package and an accessible FFmpeg executable.
+Clip rendering requires the suggested \pkg{av} and \pkg{processx} (>= 3.5.3) packages and an accessible FFmpeg executable.
 These dependencies are checked before triage, including calls that ultimately need no clips.
 The validation dashboards are rendered beside the video through \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}.
 }

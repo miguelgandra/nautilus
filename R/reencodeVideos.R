@@ -122,7 +122,7 @@ reencodeVideos <- function(mov.directory,
   .assert_choice(preset, "preset", c("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"))
   .assert_dir(mov.directory, "mov.directory"); .assert_dir(output.dir, "output.dir")
   ffmpeg <- .ffmpegBin()
-  if (!.hasEncoder(encoder)) .abort(c("Encoder {.val {encoder}} is not available in your ffmpeg build.",
+  if (!encoder %in% .ffmpegVideoEncoders(ffmpeg)) .abort(c("Encoder {.val {encoder}} is not available in your ffmpeg build.",
                                       "i" = "List the available options with {.code ffmpeg -encoders}."))
 
   mov.directory <- path.expand(mov.directory); output.dir <- path.expand(output.dir)

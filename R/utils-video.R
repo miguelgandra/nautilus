@@ -14,47 +14,36 @@
 
 #' Run FFmpeg while translating its machine-readable time output into a cli progress bar.
 #'
-#' A pipe keeps this synchronous and dependency-free while allowing FFmpeg to stream `-progress`
-#' records. Diagnostics share the pipe and are ignored; the connection's close status remains the
-#' authoritative process result used by the caller's existing software-encoder fallback.
+#' Pass raw arguments to the executable. In particular, Windows pipe() would send the executable,
+#' the image2 pattern and the filter graph through another parser (cmd.exe /c).
 #' @keywords internal
 #' @noRd
 .runFfmpegWithProgress <- function(ffmpeg, args, duration, lvl) {
-  progress_args <- c("-progress", "pipe:1", "-nostats", args)
-  command <- paste(shQuote(c(ffmpeg, progress_args)), collapse = " ")
-  command <- paste(command, "2>&1")
-  con <- base::pipe(command, open = "r")
-  open <- TRUE
+  progress_args <- if (lvl >= 1L) c("-progress", "pipe:1")
+  args <- c("-hide_banner", "-nostdin", progress_args, "-nostats", args)
+  if (lvl >= 2L) {
+    # Use R string literals so the replay works in the same R session on every OS.
+    message("Replay in R:\nprocessx::run(", encodeString(ffmpeg, quote = '"'),
+            ",\n  c(", paste(encodeString(args, quote = '"'), collapse = ", "),
+            "),\n  echo = TRUE)")
+  }
   pb <- if (lvl >= 1L) cli::cli_progress_bar(
     format = "{cli::pb_spin} Encoding video {cli::pb_bar} {cli::pb_percent}",
     total = 100L, .envir = parent.frame()) else NULL
-  on.exit({
-    if (open) suppressWarnings(close(con))
-    .log_progress_done(pb)
-  }, add = TRUE)
-
-  repeat {
-    line <- readLines(con, n = 1L, warn = FALSE)
-    if (!length(line)) break
+  on.exit(.log_progress_done(pb), add = TRUE)
+  progress <- function(line, process) {
     if (startsWith(line, "out_time=")) {
       seconds <- .ffmpegProgressSeconds(sub("^out_time=", "", line))
-      if (!is.null(pb) && is.finite(seconds) && is.finite(duration) && duration > 0)
+      if (is.finite(seconds) && is.finite(duration) && duration > 0)
         cli::cli_progress_update(id = pb, set = min(99L, as.integer(floor(100 * seconds / duration))))
-    } else if (identical(line, "progress=end") && !is.null(pb)) {
+    } else if (identical(line, "progress=end")) {
       cli::cli_progress_update(id = pb, set = 100L)
     }
   }
-  status <- suppressWarnings(close(con))
-  open <- FALSE
-  .log_progress_done(pb)
-  pb <- NULL
-
-  # `pipe()` returns the wait status shifted by eight bits on Unix, but a direct exit code on some
-  # other platforms. Normalise only the unambiguous shifted form.
-  status <- as.integer(status)
-  if (length(status) != 1L || !is.finite(status)) return(1L)
-  if (is.finite(status) && status > 255L && status %% 256L == 0L) status <- status %/% 256L
-  status
+  result <- processx::run(ffmpeg, args, error_on_status = FALSE, encoding = "UTF-8", windows_hide_window = TRUE,
+                          stdout = if (is.null(pb)) NULL else "|",
+                          stdout_line_callback = if (!is.null(pb)) progress)
+  list(status = result$status, stderr = trimws(result$stderr))
 }
 
 
@@ -65,6 +54,17 @@
   bin <- Sys.which("ffmpeg")
   if (!nzchar(bin)) .abort(c("FFmpeg was not found on the system path.", "i" = "Install FFmpeg to use {.fn renderOverlayVideo}."))
   unname(bin)
+}
+
+#' Check the optional tools used by both dashboard rendering entry points.
+#' @keywords internal
+#' @noRd
+.overlayFfmpegBin <- function() {
+  if (!requireNamespace("av", quietly = TRUE))
+    .abort("Video rendering requires {.pkg av}. Install it with {.code install.packages('av')}.")
+  if (!requireNamespace("processx", quietly = TRUE) || utils::packageVersion("processx") < "3.5.3")
+    .abort("Video rendering requires {.pkg processx} 3.5.3 or later. Install it with {.code install.packages('processx')}.")
+  .ffmpegBin()
 }
 
 
@@ -78,12 +78,19 @@
 }
 
 
-#' Does the local ffmpeg expose a given encoder?
+#' Read video encoder identifiers from the selected FFmpeg executable.
 #' @keywords internal
 #' @noRd
-.hasEncoder <- function(name) {
-  enc <- tryCatch(system2(.ffmpegBin(), c("-hide_banner", "-encoders"), stdout = TRUE, stderr = FALSE), error = function(e) "")
-  any(grepl(name, enc, fixed = TRUE))
+.ffmpegVideoEncoders <- function(ffmpeg) {
+  enc <- suppressWarnings(system2(ffmpeg, c("-hide_banner", "-encoders"), stdout = TRUE, stderr = TRUE))
+  status <- attr(enc, "status")
+  if (!is.null(status) && status != 0L) {
+    detail <- paste(enc, collapse = "\n")
+    .abort(c("Could not list video encoders with {.path {ffmpeg}} (exit status {status}).", "{detail}"))
+  }
+  # Each encoder row starts with the six capability flags followed by its exact name.
+  pattern <- "^[[:space:]]*V[[:upper:].]{5}[[:space:]]+([[:alnum:]_-]+).*"
+  sub(pattern, "\\1", grep(pattern, enc, value = TRUE))
 }
 
 #' Resolve video search folders to deployment identifiers

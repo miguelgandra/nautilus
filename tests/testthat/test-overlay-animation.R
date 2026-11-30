@@ -305,12 +305,13 @@ test_that("production orchestration prepares once and controls motion in both co
   prepare <- nautilus:::.prepareOverlayModel
   testthat::local_mocked_bindings(
     .ffmpegBin = function() "ffmpeg",
-    .hasEncoder = function(name) FALSE,
+    .ffmpegVideoEncoders = function(ffmpeg) "libx265",
     .prepareOverlayModel = function(...) { builds <<- builds + 1L; prepare(...) },
     .drawPreparedOverlayDashboard = function(fd, ...) { draws[[length(draws) + 1L]] <<- fd },
     .runFfmpegWithProgress = function(ffmpeg, args, duration, lvl) {
       encodes[[length(encodes) + 1L]] <<- args
-      file.create(utils::tail(args, 1L)); 0L
+      writeBin(as.raw(1), utils::tail(args, 1L))
+      list(status = 0L, stderr = "")
     }, .package = "nautilus")
   testthat::local_mocked_bindings(
     av_video_info = function(...) list(video = list(framerate = 30, width = 1280, height = 720), duration = 4),

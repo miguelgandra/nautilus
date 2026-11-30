@@ -2,8 +2,8 @@
 
 `renderOverlayVideo()` prepares indexed geometry and interpolated frame state once
 before drawing. Schematic motion is optional, and custom untextured geometry can be
-validated with `overlayModel()`. Video rendering uses optional **av** and FFmpeg;
-no new package dependencies are required. Shared 3D implementation and species
+validated with `overlayModel()`. Video rendering requires FFmpeg on the system path
+and the R packages **av** and **processx** (>= 3.5.3). Shared 3D implementation and species
 data live in `utils-3d-engine.R` and `utils-3d-models.R`, respectively. Model-file
 import and browser telemetry export are outside this interface.
 

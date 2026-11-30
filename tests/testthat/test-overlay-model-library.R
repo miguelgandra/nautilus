@@ -349,14 +349,15 @@ test_that("the production entry point accepts each production species name and m
   on.exit(unlink(c(source, outputs)), add = TRUE)
   captured <- list()
   testthat::local_mocked_bindings(
-    .ffmpegBin = function() "ffmpeg", .hasEncoder = function(...) FALSE,
+    .ffmpegBin = function() "ffmpeg", .ffmpegVideoEncoders = function(ffmpeg) "libx265",
     .drawPreparedOverlayDashboard = function(fd, clip, current.time, depth.window, activity.window,
                                              theme, caption, candidates, plan, context, model, motion) {
       captured[[length(captured) + 1L]] <<- list(id = model$metadata$id,
         type = model$rig$type, time = fd$datetime, phase = fd$.motion.phase)
     },
     .runFfmpegWithProgress = function(ffmpeg, args, duration, lvl) {
-      file.create(utils::tail(args, 1L)); 0L
+      writeBin(as.raw(1), utils::tail(args, 1L))
+      list(status = 0L, stderr = "")
     }, .package = "nautilus")
   testthat::local_mocked_bindings(
     av_video_info = function(...) list(video = list(framerate = 30, width = 1280, height = 720), duration = 1),

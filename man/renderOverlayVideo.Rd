@@ -137,7 +137,8 @@ directory for diagnosis (default \code{FALSE}).}
 
 \item{verbose}{How much detail to print: \code{0}/\code{"quiet"}, \code{1}/\code{"normal"}, or \code{2}/\code{"detailed"}
 (default). Normal and detailed output include separate progress indicators for dashboard-frame
-rendering and FFmpeg composition when the console supports live progress output.}
+rendering and FFmpeg composition when the console supports live progress output. Detailed output
+prints each FFmpeg call as runnable R code. Use \code{keep.temp = TRUE} to replay it in the same session.}
 
 \item{motion}{\code{NULL} (default) for a rigid model, or \code{\link[=overlayMotionControl]{overlayMotionControl()}} to enable schematic
 animation. Requires a full orientation model module in a presentation dashboard; animation is
@@ -302,8 +303,9 @@ Beside mode retains the source height and adds \code{panel.width} to its width. 
 source dimensions. The source video frame rate is retained, while dashboard graphics are updated at
 \code{overlay.fps}. Source audio is included in the rendered interval where present.
 
-Rendering requires the \pkg{av} package and an FFmpeg executable on the system path. Beside mode stores
-the dashboard temporarily as a compact video. Overlay mode stores transparent PNG frames so their
+Rendering requires the \pkg{av} and \pkg{processx} (>= 3.5.3) packages and an FFmpeg executable on the system path.
+Beside mode stores the dashboard as a compact video, or as PNG frames when the temporary directory
+contains a percent sign. Overlay mode stores transparent PNG frames so their
 alpha channel is preserved until the final FFmpeg composition. Temporary material is removed after a
 successful or failed render unless \code{keep.temp = TRUE}.
 }

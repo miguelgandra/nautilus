@@ -260,7 +260,7 @@ test_that("end-to-end: composites a dashboard panel beside a synthetic source vi
 test_that("HEVC supports an animated custom model beside the video with the hvc1 tag", {
   skip_if_not_installed("av")
   skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
-  skip_if(!nautilus:::.hasEncoder("hevc_videotoolbox") && !nautilus:::.hasEncoder("libx265"), "no HEVC encoder")
+  skip_if(!any(c("hevc_videotoolbox", "libx265") %in% .ffmpegVideoEncoders(.ffmpegBin())), "no HEVC encoder")
   t0 <- as.POSIXct("2020-01-01 00:00:00", tz = "UTC")
   src <- tempfile(fileext = ".mp4"); on.exit(unlink(src), add = TRUE)
   suppressWarnings(av::av_capture_graphics(
@@ -279,4 +279,91 @@ test_that("HEVC supports an animated custom model beside the video with the hvc1
   expect_equal(av::av_video_info(out)$video$codec, "hevc")
   tag <- .vtag(out)
   if (!is.na(tag)) expect_equal(tag, "hvc1")                    # NOT the default hev1 (which QuickTime refuses)
+})
+
+test_that("default HEVC overlay accepts literal paths and prints a replayable FFmpeg call", {
+  skip_if_not_installed("av")
+  skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
+  ffmpeg <- .ffmpegBin()
+  skip_if(!"libx265" %in% .ffmpegVideoEncoders(ffmpeg), "no libx265")
+  # Exercise the Windows software-encoder path even on hosts that advertise VideoToolbox.
+  local_mocked_bindings(.ffmpegVideoEncoders = function(ffmpeg) "libx265", .package = "nautilus")
+  dir <- withr::local_tempdir(pattern = "A\u00e7ores & %PATH% ")
+  # R chooses its session tempdir at startup. Exercise this path for the PNGs as well as the videos.
+  local_mocked_bindings(tempdir = function(check = FALSE) dir, .package = "base")
+  src <- file.path(dir, "tag's recording.mp4")
+  out <- file.path(dir, "composite (right).mp4")
+  processx::run(ffmpeg, c("-v", "error", "-f", "lavfi", "-i", "color=s=640x360:r=10:d=1",
+                          "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "mpeg4", "-c:a", "aac", src))
+  sensor <- .mk_sensor(n = 3)
+  render <- function(output, composition = "overlay", ...) renderOverlayVideo(src, sensor, output,
+    video.start = sensor$datetime[1], composition = composition, metrics = "depth", overlay.fps = 2, ...)
+
+  replay <- NULL
+  withCallingHandlers(render(out, keep.temp = TRUE, verbose = "detailed"), message = function(m) {
+    msg <- conditionMessage(m)
+    if (startsWith(msg, "Replay in R:\n"))
+      replay <<- parse(text = sub("^Replay in R:\n", "", msg))[[1L]]
+    invokeRestart("muffleMessage")
+  })
+  expect_false(is.null(replay))
+  argv <- eval(replay[[3L]])
+  frames <- argv[which(argv == "-i")[2L] + 1L]
+  frame_dir <- dirname(sprintf(frames, 1L))
+  on.exit(unlink(frame_dir, recursive = TRUE, expand = FALSE), add = TRUE)
+  expect_equal(list.files(frame_dir), sprintf("dashboard_%06d.png", 1:2))
+  expect_equal(argv[match("-c:v", argv) + 1L], "libx265")
+  expect_equal(argv[match("-crf", argv) + 1L], "23")
+  expect_equal(argv[match("-tag:v", argv) + 1L], "hvc1")
+  expect_match(argv[match("-filter_complex", argv) + 1L], "overlay=x=main_w-overlay_w", fixed = TRUE)
+  replay$echo <- FALSE
+  expect_equal(eval(replay)$status, 0L)
+  info <- av::av_video_info(out)
+  expect_equal(info$video$codec, "hevc")
+  expect_equal(c(info$video$width, info$video$height), c(640, 360))
+  expect_gt(nrow(info$audio), 0L)
+
+  beside <- file.path(dir, "beside.mp4")
+  render(beside, composition = "beside", verbose = FALSE)
+  expect_gt(av::av_video_info(beside)$video$width, 640)
+
+  before <- list.files(tempdir(), pattern = "^nautilus-overlay-")
+  error <- tryCatch(render(file.path(dir, "bad_muxer.nautilus"), verbose = FALSE), error = identity)
+  expect_match(conditionMessage(error), "FFmpeg failed to create the output video")
+  expect_match(conditionMessage(error), "bad_muxer.nautilus", fixed = TRUE)  # from FFmpeg's stderr
+  expect_identical(list.files(tempdir(), pattern = "^nautilus-overlay-"), before)
+})
+
+test_that("encoder failures retain both attempts and retry only within the selected family", {
+  skip_if_not_installed("av")
+  src <- withr::local_tempfile(fileext = ".mp4")
+  file.create(src)
+  out <- withr::local_tempfile(fileext = ".mp4")
+  sensor <- .mk_sensor(n = 3)
+  encoders <- c("h264_videotoolbox", "libx264", "libx265")
+  attempts <- list()
+  local_mocked_bindings(.ffmpegBin = function() "ffmpeg",
+    .ffmpegVideoEncoders = function(ffmpeg) encoders,
+    .runFfmpegWithProgress = function(ffmpeg, args, duration, lvl) {
+      attempts[[length(attempts) + 1L]] <<- args
+      list(status = 1L, stderr = paste("diagnostic from attempt", length(attempts)))
+    }, .package = "nautilus")
+  local_mocked_bindings(av_video_info = function(...) list(
+    video = list(width = 640, height = 360, framerate = 10), duration = 1),
+    av_capture_graphics = function(...) NULL, .package = "av")
+  render <- function() renderOverlayVideo(src, sensor, out, video.start = sensor$datetime[1],
+                                          codec = "h264", crf = 29, verbose = FALSE)
+  err <- tryCatch(render(), error = identity)
+  for (i in 1:2) {
+    expect_match(conditionMessage(err), paste("diagnostic from attempt", i))
+    expect_equal(attempts[[i]][match("-c:v", attempts[[i]]) + 1L], encoders[i])
+  }
+  expect_length(attempts, 2L)
+  expect_equal(attempts[[1]][match("-q:v", attempts[[1]]) + 1L], "60")
+  expect_equal(attempts[[2]][match("-crf", attempts[[2]]) + 1L], "29")
+  expect_false("-q:v" %in% attempts[[2]])
+  expect_false("-tag:v" %in% attempts[[2]])
+  encoders <- "libx264rgb"
+  expect_error(render(), "No supported")
+  expect_length(attempts, 2L)
 })
