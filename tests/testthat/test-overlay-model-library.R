@@ -365,7 +365,7 @@ test_that("the production entry point accepts each production species name and m
   ids <- overlaySpeciesCatalog()$model
   for (i in seq_along(ids)) {
     captured <- list()
-    expect_no_warning(renderOverlayVideo(source, d, outputs[i], video.start = t0,
+    expect_no_warning(renderOverlayVideo(d, outputs[i], video = source, video.start = t0,
       overlay.fps = 20, orientation.model = if(i %% 2L) ids[i] else overlaySpeciesModel(ids[i]),
       animate = TRUE, verbose = FALSE))
     expect_length(captured, 20)

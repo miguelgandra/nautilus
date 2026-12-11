@@ -254,9 +254,12 @@ summarised, mapped, and exported for state-space modelling.<br/>
 **Video and annotation** &mdash; recovers each clip's start time (from the file name, or
 by reading a burned-in clock when the file name does not carry one), aligns footage with
 the sensor record, lets you score observed behaviours onto individual samples, and renders
-video with sensor traces overlaid.<br/>
+sensor dashboards with or without footage.<br/>
 `getVideoMetadata()` &middot; `filterVideoPeriod()` &middot; `annotateData()` &middot; `renderOverlayVideo()`
 
+To preview the first 15 seconds of one processed deployment, use
+`renderOverlayVideo(tag, "preview.mp4", end = min(tag$datetime) + 15)`.
+Supply `video` and `video.start` to synchronise the dashboard with a camera recording.
 The renderer uses the species catalog, defaulting to `"blue_shark"`.
 Select a species directly with `orientation.model = "whale_shark"`;
 `overlaySpeciesCatalog()` lists all 11 choices. Add `animate = TRUE` to use the
@@ -325,7 +328,7 @@ reach for them:
 | Feature | Optional tool |
 |---|---|
 | Video re-encoding | [FFmpeg](https://ffmpeg.org/) |
-| Sensor overlays and video clips from `reviewTagMapping()` | FFmpeg on the system path and the R packages **av** and **processx** (>= 3.5.3). Install the R packages with `install.packages(c("av", "processx"))`. |
+| Sensor dashboards and video clips from `reviewTagMapping()` | FFmpeg on the system path and **processx** (>= 3.5.3). Rendering with footage also requires **av**. Install both with `install.packages(c("av", "processx"))`. |
 | In-R video playback (`launchVideo()`) | [VLC](https://www.videolan.org/) |
 | Reading a burned-in clock (`getVideoMetadata()`) | R package **tesseract** |
 

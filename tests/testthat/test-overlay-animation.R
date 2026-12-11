@@ -320,7 +320,7 @@ test_that("production orchestration prepares once and controls motion in both co
   testthat::local_mocked_bindings(png = function(...) grDevices::pdf(file = NULL), .package = "grDevices")
   for (i in seq_along(outputs)) {
     draws <- list()
-    expect_no_warning(renderOverlayVideo(source, d, outputs[i], video.start = d$datetime[1],
+    expect_no_warning(renderOverlayVideo(d, outputs[i], video = source, video.start = d$datetime[1],
       start = d$datetime[1] + 1, end = d$datetime[1] + 2,
       composition = c("beside", "overlay")[i], motion = overlayMotionControl(), verbose = FALSE))
     expect_length(draws, 30)
@@ -330,11 +330,20 @@ test_that("production orchestration prepares once and controls motion in both co
   expect_equal(rates, 30)
   expect_equal(builds, 2L)
   expect_length(encodes, 2)
+  footage.frames <- draws
+  draws <- list()
+  preview <- withr::local_tempfile(fileext = ".mp4")
+  expect_no_warning(renderOverlayVideo(d, preview, start = d$datetime[1] + 1,
+    end = d$datetime[1] + 2, animate = TRUE, verbose = FALSE))
+  expect_identical(draws, footage.frames)
+  expect_equal(rates, 30) # Only beside mode uses av_capture_graphics.
+  expect_warning(renderOverlayVideo(d, preview, video = source, video.start = d$datetime[1],
+    canvas.size = c(320, 240), overwrite = TRUE, verbose = FALSE), "canvas.size")
   run.alias <- function(...) {
     output <- tempfile(fileext = ".mp4")
     on.exit(unlink(output), add = TRUE)
     draws <<- list()
-    renderOverlayVideo(source, d, output, video.start = d$datetime[1],
+    renderOverlayVideo(d, output, video = source, video.start = d$datetime[1],
       start = d$datetime[1] + 1, end = d$datetime[1] + 2, verbose = FALSE, ...)
     draws
   }
@@ -347,10 +356,10 @@ test_that("production orchestration prepares once and controls motion in both co
   expect_length(rigid, 5)
   expect_true(all(vapply(rigid, function(fd) fd$.motion.status == "disabled", logical(1))))
   expect_error(run.alias(animate = "yes"), "animate")
-  expect_error(renderOverlayVideo(source, d, outputs[1]), "already exists")
-  expect_error(renderOverlayVideo(source, d, source, overwrite = TRUE), "differ from the source")
-  expect_error(renderOverlayVideo(source, d, tempfile(fileext = ".mp4"),
+  expect_error(renderOverlayVideo(d, outputs[1], video = source), "already exists")
+  expect_error(renderOverlayVideo(d, source, video = source, overwrite = TRUE), "differ from the source")
+  expect_error(renderOverlayVideo(d, tempfile(fileext = ".mp4"), video = source,
     dashboard = "validation", motion = overlayMotionControl()), "axis-validation")
-  expect_error(renderOverlayVideo(source, d, tempfile(fileext = ".mp4"),
+  expect_error(renderOverlayVideo(d, tempfile(fileext = ".mp4"), video = source,
     orientation = "dials", motion = overlayMotionControl()), "full orientation")
 })

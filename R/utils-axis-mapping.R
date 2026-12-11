@@ -1316,7 +1316,7 @@
     }
     out <- file.path(output.dir, sprintf("%s_%s_%d.mp4", id, seg$type, seg$rank))
     ok <- tryCatch({
-      renderOverlayVideo(video = clip$file, data = render_data, output = out, dashboard = plan$dashboard,
+      renderOverlayVideo(data = render_data, output = out, video = clip$file, dashboard = plan$dashboard,
                          video.start = clip$start, start = seg$start, end = seg$end,
                          caption = caption, candidates = render_candidates,
                          side = side, overlay.fps = overlay.fps, codec = codec, verbose = FALSE)

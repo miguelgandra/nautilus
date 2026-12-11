@@ -20,7 +20,7 @@ colours, markings, pivots and rig returned by `overlaySpeciesModel()`.
 
 ```r
 overlaySpeciesCatalog()
-renderOverlayVideo(video, data, output,
+renderOverlayVideo(data, output, video = video,
   video.start = camera_start,
   orientation.model = "whale_shark",
   animate = TRUE)

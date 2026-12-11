@@ -5,7 +5,10 @@
     caption, candidates, plan, context, model, motion) {
     theme <- .completeOverlayTheme(theme)
     if (plan$dashboard == "validation") {
-        graphics::layout(matrix(1:4, ncol = 1L), heights = c(2.8, 1.3, 1.2, 0.5))
+        if (isTRUE(plan$wide))
+            graphics::layout(rbind(c(1, 2), c(1, 3), c(4, 4)), widths = c(0.44, 0.56), heights = c(1, 1, 0.2))
+        else
+            graphics::layout(matrix(1:4, ncol = 1L), heights = c(2.8, 1.3, 1.2, 0.5))
         op <- graphics::par(bg = theme$canvas, mar = c(1, 1, 2.2, 1), oma = c(0, 0, 0.3, 0))
         on.exit(graphics::par(op), add = TRUE)
         .drawPreparedAttitudeModel(fd, theme, model, NULL, show.heading = FALSE)
@@ -21,12 +24,20 @@
     if (plan$dashboard == "validation-compare") {
         n <- nrow(candidates)
         pal <- .candidatePalette(n)
-        graphics::layout(rbind(rep(1L, n), 1L + seq_len(n), rep(n + 2L, n), rep(n + 3L, n)), heights = c(0.55,
-            2.7, 1, 0.32))
+        show.header <- !isTRUE(theme$standalone) || (!is.null(caption) && nzchar(caption))
+        mat <- rbind(seq_len(n), rep(n + 1L, n), rep(n + 2L, n))
+        heights <- c(2.7, 1, 0.32)
+        if (show.header) {
+            mat <- rbind(1L, mat + 1L)
+            heights <- c(0.55, heights)
+        }
+        graphics::layout(mat, heights = heights)
         op <- graphics::par(bg = theme$canvas, oma = c(0, 0, 0.3, 0))
         on.exit(graphics::par(op), add = TRUE)
-        graphics::par(mar = c(0, 1, 0, 1))
-        .drawHeader(caption, theme)
+        if (show.header) {
+            graphics::par(mar = c(0, 1, 0, 1))
+            .drawHeader(caption, theme)
+        }
         graphics::par(mar = c(1, 1, 2.4, 1))
         for (i in seq_len(n)) .drawPreparedAttitudeModel(fd, theme, model, NULL, label = candidates$label[i],
             body.col = pal[i], show.heading = FALSE, pitch.col = candidates$pitch[i], roll.col = candidates$roll[i])
@@ -43,34 +54,24 @@
     if (plan$dashboard == "ribbon") {
         n <- length(metrics)
         graphics::layout(rbind(seq_len(n), rep(n + 1L, n)), heights = c(1, 0.22))
-        op <- graphics::par(bg = theme$canvas, oma = c(0, 0, 0, 0))
+        op <- graphics::par(bg = theme$canvas, oma = c(0, 0, if (isTRUE(theme$standalone)) 0.4 else 0, 0))
         on.exit(graphics::par(op), add = TRUE)
         for (metric in metrics) draw.module(metric)
         graphics::par(mar = c(0, 0, 0, 0))
         .drawTimestamp(fd$datetime, theme)
         return(invisible(NULL))
     }
-    groups <- .presentationGroups(metrics, plan$dashboard)
-    mats <- list()
-    heights <- numeric()
-    next.id <- 1L
-    for (i in seq_along(groups$metrics)) {
-        group <- groups$metrics[[i]]
-        ids <- next.id + seq_along(group) - 1L
-        next.id <- next.id + length(group)
-        mats[[i]] <- rep(ids, each = 6L/length(ids))
-        heights[i] <- if (groups$tiles[i])
-            0.72
-        else max(vapply(group, .moduleHeight, numeric(1)))
-    }
-    mats[[length(mats) + 1L]] <- rep(next.id, 6L)
-    heights <- c(heights, 0.22)
+    layout <- context$layout
+    groups <- layout$groups
+    mat <- rbind(layout$mat, length(metrics) + 1L)
+    timestamp.height <- if (isTRUE(theme$standalone)) sum(layout$heights) * 0.065 else 0.22
+    heights <- c(layout$heights, timestamp.height)
     gap <- isTRUE(theme$overlay) && plan$dashboard == "general"
     if (gap) {
-        mats[[length(mats) + 1L]] <- rep(next.id + 1L, 6L)
+        mat <- rbind(mat, length(metrics) + 2L)
         heights <- c(heights, 0.34)
     }
-    graphics::layout(do.call(rbind, mats), heights = heights)
+    graphics::layout(mat, widths = layout$widths, heights = heights)
     op <- graphics::par(bg = theme$canvas, oma = c(0, 0, 0.3, 0))
     on.exit(graphics::par(op), add = TRUE)
     for (i in seq_along(groups$metrics)) for (metric in groups$metrics[[i]]) {
@@ -78,7 +79,7 @@
             .drawMetricTile(metric, fd, theme)
         else draw.module(metric)
     }
-    graphics::par(mar = c(0, 3.1, 0, 0.8))
+    graphics::par(mar = if (isTRUE(theme$standalone)) rep(0, 4) else c(0, 3.1, 0, 0.8))
     .drawTimestamp(fd$datetime, theme)
     if (gap) {
         graphics::par(mar = c(0, 0, 0, 0))
@@ -200,7 +201,7 @@
 }
 
 # .checkOverlayMotionRate
-.checkOverlayMotionRate <- function(state, overlay.fps, video.fps) {
+.checkOverlayMotionRate <- function(state, overlay.fps, video.fps = NULL) {
     if (is.null(state$motion) || state$motion$max.angle == 0)
         return(invisible(NULL))
     f <- state$frames$.motion.frequency
@@ -210,8 +211,11 @@
     peak <- max(f)
     if (rate <= 2 * peak)
         cli::cli_warn("Schematic motion is undersampled: the effective {rate} fps does not exceed twice the maximum {round(peak, 2)} Hz beat frequency.")
-    else if (rate < 8 * peak)
-        cli::cli_warn("Schematic motion has fewer than eight frames per fastest beat; increase {.arg overlay.fps} and use a sufficiently fast source video for smoother motion.")
+    else if (rate < 8 * peak) {
+        hint <- if (is.null(video.fps)) "Increase {.arg overlay.fps} for smoother motion." else
+            "Increase {.arg overlay.fps} and use a sufficiently fast source video for smoother motion."
+        cli::cli_warn(c("Schematic motion has fewer than eight frames per fastest beat.", i = hint))
+    }
     invisible(NULL)
 }
 
@@ -350,7 +354,35 @@
     ranges[[metric]] <- .overlayRange(values, metric)
   }
   trajectory <- if ("pseudo_trajectory" %in% plan$metrics) .preparePseudoTrajectory(clip) else NULL
-  list(clip = clip, ranges = ranges, trajectory = trajectory)
+  layout <- if (plan$dashboard %in% c("general", "compact", "expanded", "focus"))
+    .presentationLayout(plan)
+  list(clip = clip, ranges = ranges, trajectory = trajectory, layout = layout)
+}
+
+
+#' Plan the module grid once per clip. Six slots accommodate single modules, pairs and trios.
+#' @keywords internal
+#' @noRd
+.presentationLayout <- function(plan) {
+  groups <- .presentationGroups(plan$metrics, plan$dashboard)
+  rows <- groups$metrics
+  ids <- split(seq_along(plan$metrics), rep(seq_along(rows), lengths(rows)))
+  mat <- do.call(rbind, lapply(ids, function(row) rep(row, each = 6L / length(row))))
+  widths <- rep(1, ncol(mat))
+  heights <- vapply(rows, function(row) max(vapply(row, .moduleHeight, numeric(1))), numeric(1))
+  heights[groups$tiles] <- if (isTRUE(plan$standalone)) 0.45 else 0.72
+
+  # On a wide canvas give leading models and tracks their own column. Repeated
+  # layout IDs span rows so the two columns can have different module counts.
+  visuals <- c("orientation", "pseudo_trajectory")
+  if (isTRUE(plan$wide) && plan$dashboard != "focus" && nrow(mat) > 1L && plan$metrics[1L] %in% visuals) {
+    left <- if (nrow(mat) > 2L && plan$metrics[2L] %in% visuals) 2L else 1L
+    right <- left + seq_len(nrow(mat) - left)
+    mat <- cbind(rep(seq_len(left), each = length(right)), mat[rep(right, each = left), , drop = FALSE])
+    widths <- c(0.44, rep(0.56 / 6, 6))
+    heights <- rep(heights[right] / left, each = left)
+  }
+  list(mat = mat, widths = widths, heights = heights, groups = groups)
 }
 
 
@@ -393,7 +425,9 @@
 #' @noRd
 .drawMetricModule <- function(metric, fd, clip, current_time, theme, plan, context, model, motion) {
   spec <- .overlayMetricRegistry()[[metric]]
-  if (spec$type %in% c("orientation", "dial")) graphics::par(mar = c(0.5, 3.1, 1.3, 0.8)) else
+  if (isTRUE(theme$standalone) && spec$type %in% c("orientation", "dial"))
+    graphics::par(mar = c(0.6, 0.6, 0.6, 0.6)) else
+    if (spec$type %in% c("orientation", "dial")) graphics::par(mar = c(0.5, 3.1, 1.3, 0.8)) else
     if (spec$type == "trajectory") graphics::par(mar = c(0.5, 0.5, 1.3, 0.5)) else
     graphics::par(mar = c(1.2, 3.1, 1.9, 0.8))
   if (spec$type == "orientation")
@@ -459,7 +493,10 @@
 #' @keywords internal
 #' @noRd
 .drawDial <- function(metric, value, theme) {
-  plot(0, 0, type = "n", xlim = c(-1.15, 1.15), ylim = c(-1.15, 1.15), axes = FALSE, ann = FALSE, asp = 1)
+  # Include the cardinal points and readout inside the standalone panel.
+  xlim <- if (isTRUE(theme$standalone)) c(-1.55, 1.55) else c(-1.15, 1.15)
+  ylim <- if (isTRUE(theme$standalone)) c(-1.52, 1.94) else xlim
+  plot(0, 0, type = "n", xlim = xlim, ylim = ylim, axes = FALSE, ann = FALSE, asp = 1)
   .drawPanelBackground(theme)
   graphics::symbols(0, 0, circles = 1, inches = FALSE, add = TRUE,
                     bg = grDevices::adjustcolor("black", 0.62), fg = theme$muted)
@@ -481,8 +518,13 @@
       graphics::points(0, 0, pch = 16, col = "#34c8c8", cex = 1.2)
     }
   }
-  graphics::text(0, 1.74, tools::toTitleCase(metric), cex = 1.1, font = 2, xpd = NA, col = theme$text)
-  graphics::text(0, 1.46, if (is.finite(value)) sprintf("%.0f\u00b0", value) else "NA", cex = 0.95, xpd = NA, col = theme$value)
+  readout <- if (is.finite(value)) sprintf("%.0f\u00b0", value) else "NA"
+  if (isTRUE(theme$standalone)) {
+    graphics::text(0, 1.76, paste(tools::toTitleCase(metric), readout), font = 2, col = theme$text)
+  } else {
+    graphics::text(0, 1.74, tools::toTitleCase(metric), cex = 1.1, font = 2, xpd = NA, col = theme$text)
+    graphics::text(0, 1.46, readout, cex = 0.95, xpd = NA, col = theme$value)
+  }
 }
 
 
@@ -497,6 +539,8 @@
   available <- graphics::par("pin")[1] * 0.96
   width_at_target <- graphics::strwidth(text, units = "inches", cex = cex,
                                         family = "sans", font = 2)
+  # mtext uses absolute cex while strwidth includes layout's character scaling.
+  if (isTRUE(theme$standalone)) width_at_target <- width_at_target / graphics::par("cex")
   if (is.finite(width_at_target) && width_at_target > available)
     cex <- cex * available / width_at_target
   graphics::mtext(text, side = 3, line = line, at = mean(graphics::par("usr")[1:2]),
@@ -787,7 +831,7 @@
 }
 
 
-#' Theme for opaque beside panels or transparent on-video modules.
+#' Theme for a standalone canvas, opaque beside panel or transparent on-video modules.
 #' @keywords internal
 #' @noRd
 .overlayTheme <- function(composition = "beside", background.alpha = 0.72) {
@@ -798,7 +842,8 @@
                                text = "#f5f7fa", muted = "#aab4bd", value = "#ffffff",
                                overlay = TRUE))
   } else {
-    .completeOverlayTheme(list(canvas = "#070b0f", bg = "#070b0f", module = "#101820",
+    bg <- if (composition == "standalone") "#000000" else "#070b0f"
+    .completeOverlayTheme(list(canvas = bg, bg = bg, module = "#101820", standalone = composition == "standalone",
                                border = "#293744", text = "#f5f7fa", muted = "#9aa6b2",
                                value = "#ffffff", overlay = FALSE))
   }
@@ -875,6 +920,25 @@
   fmt <- if (signed) paste0("%+.", digits, "f") else paste0("%.", digits, "f")
   ans[ok] <- sprintf(fmt, x[ok])
   ans
+}
+
+
+#' Resolve the final dimensions of a standalone dashboard, in pixels.
+#' @keywords internal
+#' @noRd
+.overlayCanvasSize <- function(size, plan, candidates) {
+  ribbon <- plan$dashboard == "ribbon"
+  if (is.null(size)) size <- c(1280L, if (ribbon) 240L else 720L)
+  if (!is.numeric(size) || !is.null(dim(size)) || length(size) != 2L ||
+      any(!is.finite(size)) || any(size <= 0 | size > .Machine$integer.max | size %% 2 != 0))
+    .abort("{.arg canvas.size} must be c(width, height) in positive even whole pixels.")
+  columns <- switch(plan$dashboard, ribbon = length(plan$metrics),
+                    `validation-compare` = nrow(candidates), 1L)
+  min_width <- max(320L, 180L * columns)
+  min_height <- if (ribbon) 120L else 360L
+  if (size[1L] < min_width || size[2L] < min_height)
+    .abort("{.arg canvas.size} must be at least {min_width} x {min_height} pixels for this dashboard.")
+  as.integer(size)
 }
 
 

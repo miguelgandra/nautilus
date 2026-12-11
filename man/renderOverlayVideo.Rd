@@ -2,43 +2,42 @@
 % Please edit documentation in R/renderOverlayVideo.R
 \name{renderOverlayVideo}
 \alias{renderOverlayVideo}
-\title{Render a time-synchronised sensor dashboard with camera-tag video}
+\title{Render a sensor dashboard with or without camera footage}
 \usage{
 renderOverlayVideo(
-  video,
   data,
   output,
+  video = NULL,
+  start = NULL,
+  end = NULL,
+  video.start = NULL,
   dashboard = c("general", "compact", "expanded", "ribbon", "focus", "validation",
     "validation-compare"),
   metrics = NULL,
-  composition = c("beside", "overlay"),
   orientation = c("model", "dials"),
   orientation.model = "blue_shark",
-  video.start = NULL,
-  start = NULL,
-  end = NULL,
-  side = c("right", "left"),
+  animate = NULL,
+  motion = NULL,
   overlay.fps = NULL,
-  panel.width = NULL,
+  canvas.size = NULL,
+  max.sensor.gap = 1,
   depth.window = 300,
   activity.window = 30,
   metric.windows = NULL,
+  composition = c("beside", "overlay"),
+  side = c("right", "left"),
+  panel.width = NULL,
   background.alpha = 0.72,
   caption = NULL,
   candidates = NULL,
-  crf = 23,
   codec = c("hevc", "h264"),
-  keep.temp = FALSE,
-  verbose = "detailed",
-  motion = NULL,
-  max.sensor.gap = 1,
+  crf = 23,
   overwrite = FALSE,
-  animate = NULL
+  keep.temp = FALSE,
+  verbose = "detailed"
 )
 }
 \arguments{
-\item{video}{Path to one source video file.}
-
 \item{data}{A \code{nautilus_tag}, data frame or data table containing the sensor data for one deployment;
 alternatively, a list containing exactly one such dataset. A finite \code{POSIXct} column named
 \code{datetime} is required, with unique timestamps. Input is sorted on a copy. Additional required
@@ -48,6 +47,16 @@ Details. Processed output from \code{\link[=processTagData]{processTagData()}} i
 \item{output}{Path of the video file to create. The parent directory must already exist. An existing
 file is preserved unless \code{overwrite = TRUE}. The source video cannot be overwritten. An \code{.mp4}
 output is recommended for the supported codecs.}
+
+\item{video}{Optional path to one source video. The default \code{NULL} renders only the sensors.}
+
+\item{start, end}{Optional finite \code{POSIXct} bounds on the sensor clock. By default the render spans
+the sensor record, restricted to available footage when supplied. The end time is exclusive.}
+
+\item{video.start}{One finite \code{POSIXct} value giving the sensor-clock time represented by the first
+frame of \code{video}. \code{NULL} (default) attempts to read a UTC timestamp in \code{YYYYMMDD-HHMMSS} or
+\code{YYMMDD-HHMMSS} form from the file name. A value returned by \code{\link[=getVideoMetadata]{getVideoMetadata()}} is recommended.
+Supply a non-NULL value only with footage.}
 
 \item{dashboard}{Dashboard layout. \code{"general"} (default), \code{"compact"}, \code{"expanded"}, \code{"ribbon"}
 and \code{"focus"} are configurable presentation layouts. \code{"validation"} and
@@ -60,11 +69,6 @@ use the preset associated with \code{dashboard}. Supported values are \code{"ori
 \code{"paddle_freq"}, \code{"tbf_hz_peaks"}, \code{"tbf_hz_wavelet"} and \code{"pseudo_trajectory"}. Module names
 must be unique after resolving \code{orientation}. This argument cannot be supplied for the fixed
 validation dashboards.}
-
-\item{composition}{Method used to combine the dashboard and footage. \code{"beside"} (default) adds an
-opaque panel to the left or right of the video, increasing the output width. \code{"overlay"} places a
-transparent dashboard over the video and preserves the source width and height. The \code{"ribbon"}
-dashboard requires \code{"overlay"}.}
 
 \item{orientation}{Representation used when \code{metrics} contains \code{"orientation"}. \code{"model"} (default)
 draws a single three-dimensional attitude model with a heading compass and numeric heading, pitch
@@ -82,25 +86,26 @@ dashboards use the selected model. A validated \code{\link[=overlayModel]{overla
 to list species and motion profiles. Retired generic names \code{"shark"}, \code{"cetacean"}
 and \code{"fish"} are not aliases; select an explicit species instead.}
 
-\item{video.start}{One finite \code{POSIXct} value giving the sensor-clock time represented by the first
-frame of \code{video}. \code{NULL} (default) attempts to read a UTC timestamp in \code{YYYYMMDD-HHMMSS} or
-\code{YYMMDD-HHMMSS} form from the file name. A value returned by \code{\link[=getVideoMetadata]{getVideoMetadata()}} is recommended.}
+\item{animate}{Optional logical shortcut. \code{TRUE} enables default schematic motion when \code{motion} is
+\code{NULL}, or uses the supplied control. \code{FALSE} disables motion. \code{NULL} (default) leaves \code{motion} in
+control.}
 
-\item{start, end}{Optional finite \code{POSIXct} bounds, expressed on the same clock as \code{video.start} and
-\code{data$datetime}. \code{NULL} (default) uses the full temporal overlap between the sensor record and video.
-These arguments can restrict the render to a validation or behavioural interval.}
+\item{motion}{\code{NULL} (default) for a rigid model, or \code{\link[=overlayMotionControl]{overlayMotionControl()}} to enable schematic
+animation. Requires a full orientation model module in a presentation dashboard; animation is
+unavailable in validation dashboards or when \code{orientation = "dials"}.}
 
-\item{side}{Position of the dashboard: \code{"right"} (default) or \code{"left"}. In beside mode it determines
-panel order; in overlay mode it anchors the dashboard to that edge. It is ignored by the full-width
-\code{"ribbon"} layout.}
+\item{overlay.fps}{Dashboard updates per second (at least 0.1). The default is 5 for rigid
+dashboards. With schematic motion the default is 30 for a standalone dashboard or the source
+frame rate with footage. This sets the output frame rate for standalone renders. With footage
+the output keeps the source frame rate. Low rates can undersample schematic motion.}
 
-\item{overlay.fps}{Positive dashboard update rate in frames per second. \code{NULL} (default) uses 5 fps
-for rigid models and the source video rate when motion is enabled. The source frame rate is retained
-in the output. Lower values reduce rendering time; explicit rates are checked for motion aliasing.}
+\item{canvas.size}{Standalone output size as \code{c(width, height)} in even whole pixels. The
+default \code{NULL} selects 1280 x 720, or 1280 x 240 for \code{"ribbon"}. Minimum dimensions are
+320 x 360, or 320 x 120 for a ribbon. Allow at least 180 pixels per ribbon module or
+comparison candidate. With footage a supplied size is ignored with a warning.}
 
-\item{panel.width}{Dashboard width in pixels, or \code{NULL} (default) to calculate it from the source video
-and selected layout. In overlay mode the automatically calculated width is limited to part of the
-source frame. Ignored by the full-width \code{"ribbon"} layout.}
+\item{max.sensor.gap}{Largest sensor interval, in seconds, across which orientation and motion may
+be interpolated (default 1). Missing estimates also break motion segments.}
 
 \item{depth.window, activity.window}{Positive context windows in seconds on each side of the current
 frame. \code{depth.window} controls \code{"depth"} (default \code{300}); \code{activity.window} controls the other
@@ -110,6 +115,19 @@ scrolling scalar modules (default \code{30}). Module-specific values in \code{me
 the current frame, for selected scrolling modules. For example,
 \code{c(depth = 600, vedba = 20, pseudo_trajectory = 120)}. Names must identify modules selected for the
 current dashboard; non-scrolling modules cannot be assigned a window. Default \code{NULL}.}
+
+\item{composition}{Method used to combine the dashboard and footage. \code{"beside"} (default) adds an
+opaque panel to the left or right of the video, increasing the output width. \code{"overlay"} places a
+transparent dashboard over the video and preserves the source width and height. With footage the \code{"ribbon"}
+dashboard requires \code{"overlay"}.}
+
+\item{side}{Position of the dashboard: \code{"right"} (default) or \code{"left"}. In beside mode it determines
+panel order; in overlay mode it anchors the dashboard to that edge. It is ignored by the full-width
+\code{"ribbon"} layout.}
+
+\item{panel.width}{Dashboard width in pixels, or \code{NULL} (default) to calculate it from the source video
+and selected layout. In overlay mode the automatically calculated width is limited to part of the
+source frame. Ignored by the full-width \code{"ribbon"} layout.}
 
 \item{background.alpha}{Opacity of the local module backplates in overlay mode, between \code{0} and \code{1}
 (default \code{0.72}). Text, traces and indicators remain opaque, and areas outside the modules remain
@@ -123,68 +141,62 @@ Each row defines one candidate: \code{label} supplies its displayed name, while 
 the names of the corresponding columns in \code{data}. Required for \code{"validation-compare"} and otherwise
 ignored.}
 
-\item{crf}{Non-negative constant-rate-factor value used by software encoders (default \code{23}). Lower
-values generally increase output quality and file size. Ignored when a macOS VideoToolbox hardware
-encoder is used.}
-
 \item{codec}{Output codec family: \code{"hevc"} (default) or \code{"h264"}. HEVC generally produces smaller
 files and is written with the \code{hvc1} tag for QuickTime compatibility. H.264 has broader playback
 support and is preferable for distribution. The function uses a macOS hardware encoder when
 available and retries with the corresponding software encoder if the hardware session fails.}
 
-\item{keep.temp}{Logical; whether to retain the intermediate dashboard video or transparent PNG frame
-directory for diagnosis (default \code{FALSE}).}
-
-\item{verbose}{How much detail to print: \code{0}/\code{"quiet"}, \code{1}/\code{"normal"}, or \code{2}/\code{"detailed"}
-(default). Normal and detailed output include separate progress indicators for dashboard-frame
-rendering and FFmpeg composition when the console supports live progress output. Detailed output
-prints each FFmpeg call as runnable R code. Use \code{keep.temp = TRUE} to replay it in the same session.}
-
-\item{motion}{\code{NULL} (default) for a rigid model, or \code{\link[=overlayMotionControl]{overlayMotionControl()}} to enable schematic
-animation. Requires a full orientation model module in a presentation dashboard; animation is
-unavailable in validation dashboards or when \code{orientation = "dials"}.}
-
-\item{max.sensor.gap}{Largest sensor interval, in seconds, across which orientation and motion may
-be interpolated (default 1). Missing estimates also break motion segments.}
+\item{crf}{Non-negative constant-rate-factor value used by software encoders (default \code{23}). Lower
+values generally increase output quality and file size. Ignored when a macOS VideoToolbox hardware
+encoder is used.}
 
 \item{overwrite}{Whether to overwrite an existing output (default \code{FALSE}). The output path must
 always differ from the source video.}
 
-\item{animate}{Optional logical shortcut. \code{TRUE} enables default schematic motion when \code{motion} is
-\code{NULL}, or uses the supplied control. \code{FALSE} disables motion. \code{NULL} (default) leaves \code{motion} in
-control.}
+\item{keep.temp}{Logical; whether to retain the intermediate dashboard video or PNG frame
+directory for diagnosis (default \code{FALSE}).}
+
+\item{verbose}{How much detail to print: \code{0}/\code{"quiet"}, \code{1}/\code{"normal"}, or \code{2}/\code{"detailed"}
+(default). Normal and detailed output include separate progress indicators for dashboard-frame
+rendering and FFmpeg encoding when the console supports live progress output. Detailed output
+prints each FFmpeg call as runnable R code. Use \code{keep.temp = TRUE} to replay it in the same session.}
 }
 \value{
 The \code{output} path, returned invisibly after the video has been written.
 }
 \description{
-Renders sensor measurements from one archival-tag deployment together with its corresponding video.
-The result provides a common visual timeline for checking inferred movement against observed
-behaviour, reviewing sensor-axis mappings, and preparing annotated material for presentation.
-
-The dashboard can be placed beside the footage on an opaque panel or composited directly over the
-footage with a transparent background. Presentation dashboards are assembled from selectable metric
-modules, while the validation dashboards retain fixed layouts designed for assessing sensor-axis
-orientation.
-
-Synchronisation is determined by \code{video.start}, which identifies the sensor-clock time represented by
-the first frame of \code{video}. The function does not estimate or correct clock offsets. Video timestamps
-should therefore be checked with \code{\link[=getVideoMetadata]{getVideoMetadata()}} and, where necessary, corrected before
-rendering. Sensor values and metadata are not modified.
+Render one deployment as a silent, full-canvas dashboard on black, or supply \code{video} to
+synchronise the dashboard with camera footage. Choose a presentation layout and metrics,
+or use a fixed validation layout to inspect sensor-axis mappings. Input data are copied.
 }
 \details{
+\subsection{Sensor-only previews}{
+
+Call \code{renderOverlayVideo(data, output)} for a silent dashboard on an opaque black canvas.
+The dashboard uses the full frame. Wide layouts can place a leading attitude model or track
+alongside the traces. A ribbon uses a single row of modules above the timestamp.
+Set \verb{dashboard = "focus", metrics = "orientation"} to inspect just the model.
+Explicit \code{composition}, \code{side}, \code{background.alpha} and non-NULL \code{panel.width} are ignored
+with one warning. A non-NULL \code{video.start} is an error.
+
+Each frame is drawn at the output resolution and saved as a temporary PNG. For a short
+preview use \code{start} and \code{end}. With both bounds omitted and more than 3,600 frames, normal
+and detailed logging show a notice before drawing. Rendering continues automatically.
+}
+
 \subsection{Time alignment and rendered interval}{
 
-\code{video.start} is the only synchronisation anchor: it must give the time, on the sensor clock, of the
-first source-video frame. If it is omitted, the file-name timestamp is interpreted as UTC. No
-time-zone conversion, device-clock correction or cross-correlation is performed during rendering.
-Where video and sensor clocks differ, resolve that discrepancy through \code{\link[=getVideoMetadata]{getVideoMetadata()}} and
-\code{\link[=getVideoClockCorrections]{getVideoClockCorrections()}} before calling this function.
+With footage, \code{video.start} identifies the time of the first frame on the sensor clock.
+If omitted, the file-name timestamp is interpreted as UTC. Resolve clock offsets before
+rendering using \code{\link[=getVideoMetadata]{getVideoMetadata()}} and \code{\link[=getVideoClockCorrections]{getVideoClockCorrections()}}.
 
-The rendered interval is the intersection of the video coverage, the sensor coverage, and any
-\code{start}/\code{end} bounds. The function stops if that intersection is empty. Scalar values use the most
-recent sensor observation at or before the frame time. Pitch is linearly interpolated, while roll
-and heading follow their shortest angular arc. Missing values and intervals longer than
+The requested bounds are clipped to the first and last sensor timestamps and, with footage,
+the video coverage. The interval must have positive duration. Frames start at the clipped
+lower bound and advance in steps of \code{1 / overlay.fps} up to the exclusive upper bound.
+A partial final frame rounds the standalone output duration up to a whole frame.
+Scalar values use the most recent sensor observation at or before the frame time.
+Pitch is linearly interpolated. Roll and heading follow their shortest angular arc.
+Missing values and intervals longer than
 \code{max.sensor.gap} are not bridged. The timestamp shows the actual dashboard frame time in UTC.
 }
 
@@ -193,13 +205,13 @@ and heading follow their shortest angular arc. Missing values and intervals long
 \describe{
 \item{\code{"general"}}{Full presentation dashboard. Its preset contains \code{"orientation"}, \code{"depth"},
 \code{"vedba"} and \code{"vertical_velocity"}. It supports both composition modes.}
-\item{\code{"compact"}}{Narrow stacked dashboard. Its preset contains \code{"orientation"}, \code{"depth"} and
+\item{\code{"compact"}}{Reduced dashboard. Its preset contains \code{"orientation"}, \code{"depth"} and
 \code{"vedba"}.}
 \item{\code{"expanded"}}{Wide dashboard led by \code{"pseudo_trajectory"}, followed by orientation and
 scrolling depth and activity context. The input must normally be the output of
 \code{\link[=reconstructTrack]{reconstructTrack()}}.}
-\item{\code{"ribbon"}}{Full-width lower-third overlay. Its preset contains \code{"depth"}, \code{"vedba"} and
-\code{"vertical_velocity"}; at most four modules can be selected.}
+\item{\code{"ribbon"}}{Full-width banner, placed at the lower edge with footage. Its preset contains
+\code{"depth"}, \code{"vedba"} and \code{"vertical_velocity"}. Select up to four modules.}
 \item{\code{"focus"}}{Emphasises the first selected module and presents the remaining modules as compact
 current-value tiles.}
 \item{\code{"validation"}}{Fixed sensor-axis review dashboard containing one large pitch/roll attitude
@@ -303,7 +315,8 @@ Beside mode retains the source height and adds \code{panel.width} to its width. 
 source dimensions. The source video frame rate is retained, while dashboard graphics are updated at
 \code{overlay.fps}. Source audio is included in the rendered interval where present.
 
-Rendering requires the \pkg{av} and \pkg{processx} (>= 3.5.3) packages and an FFmpeg executable on the system path.
+Rendering requires the \pkg{processx} package (>= 3.5.3) and FFmpeg on the system path.
+With footage, the \pkg{av} package is also required.
 Beside mode stores the dashboard as a compact video, or as PNG frames when the temporary directory
 contains a percent sign. Overlay mode stores transparent PNG frames so their
 alpha channel is preserved until the final FFmpeg composition. Temporary material is removed after a
@@ -313,18 +326,27 @@ successful or failed render unless \code{keep.temp = TRUE}.
 \examples{
 \dontrun{
 tag <- processed[["PIN_CAM_01"]]
+t0 <- min(tag$datetime)
+
+# Preview 15 seconds of sensor data without footage.
+renderOverlayVideo(tag, "preview.mp4", start = t0, end = t0 + 15)
+renderOverlayVideo(tag, "banner.mp4", end = t0 + 15, dashboard = "ribbon",
+                   canvas.size = c(1920, 360))
+
+# With tail-beat estimates, inspect the animated model at 30 fps.
+renderOverlayVideo(tag, "motion.mp4", end = t0 + 15, dashboard = "focus",
+                   metrics = "orientation", animate = TRUE)
+
 video_metadata <- getVideoMetadata("./videos/PIN_CAM_01")
 
 # Render the default presentation dashboard beside the footage.
-renderOverlayVideo(video = video_metadata$file[1],
-                   data = tag,
-                   output = "./overlay/PIN_CAM_01.mp4",
+renderOverlayVideo(tag, "./overlay/PIN_CAM_01.mp4",
+                   video = video_metadata$file[1],
                    video.start = video_metadata$start[1])
 
 # Place a selected set of modules directly over the video.
-renderOverlayVideo(video = video_metadata$file[1],
-                   data = tag,
-                   output = "./overlay/PIN_CAM_01_compact.mp4",
+renderOverlayVideo(tag, "./overlay/PIN_CAM_01_compact.mp4",
+                   video = video_metadata$file[1],
                    dashboard = "compact",
                    metrics = c("orientation", "depth", "vedba"),
                    composition = "overlay",
@@ -333,32 +355,28 @@ renderOverlayVideo(video = video_metadata$file[1],
 
 # Animate the model using estimated tail-beat frequency and amplitude.
 # tag must include the paired tbf_hz_* and tbf_amplitude_* columns.
-renderOverlayVideo(video = video_metadata$file[1],
-                   data = tag,
-                   output = "./overlay/PIN_CAM_01_animated.mp4",
+renderOverlayVideo(tag, "./overlay/PIN_CAM_01_animated.mp4",
+                   video = video_metadata$file[1],
                    composition = "overlay",
                    animate = TRUE,
                    video.start = video_metadata$start[1])
 
 # Replace the combined orientation model with separate gauges.
-renderOverlayVideo(video = video_metadata$file[1],
-                   data = tag,
-                   output = "./overlay/PIN_CAM_01_dials.mp4",
+renderOverlayVideo(tag, "./overlay/PIN_CAM_01_dials.mp4",
+                   video = video_metadata$file[1],
                    orientation = "dials",
                    video.start = video_metadata$start[1])
 
 # Use a different schematic body model without changing the sensor mapping.
-renderOverlayVideo(video = video_metadata$file[1],
-                   data = tag,
-                   output = "./overlay/PIN_CAM_01_cetacean.mp4",
+renderOverlayVideo(tag, "./overlay/PIN_CAM_01_cetacean.mp4",
+                   video = video_metadata$file[1],
                    orientation.model = "dolphin",
                    video.start = video_metadata$start[1])
 
 # Give the reconstructed pseudo-trajectory priority in an expanded dashboard.
 tracked <- reconstructTrack(list(PIN_CAM_01 = tag))
-renderOverlayVideo(video = video_metadata$file[1],
-                   data = tracked[["PIN_CAM_01"]],
-                   output = "./overlay/PIN_CAM_01_track.mp4",
+renderOverlayVideo(tracked[["PIN_CAM_01"]], "./overlay/PIN_CAM_01_track.mp4",
+                   video = video_metadata$file[1],
                    dashboard = "expanded",
                    video.start = video_metadata$start[1])
 }

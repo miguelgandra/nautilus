@@ -2,24 +2,13 @@
 # Render a sensor-overlay video #######################################################################
 #######################################################################################################
 
-#' Render a time-synchronised sensor dashboard with camera-tag video
+#' Render a sensor dashboard with or without camera footage
 #'
 #' @description
-#' Renders sensor measurements from one archival-tag deployment together with its corresponding video.
-#' The result provides a common visual timeline for checking inferred movement against observed
-#' behaviour, reviewing sensor-axis mappings, and preparing annotated material for presentation.
+#' Render one deployment as a silent, full-canvas dashboard on black, or supply `video` to
+#' synchronise the dashboard with camera footage. Choose a presentation layout and metrics,
+#' or use a fixed validation layout to inspect sensor-axis mappings. Input data are copied.
 #'
-#' The dashboard can be placed beside the footage on an opaque panel or composited directly over the
-#' footage with a transparent background. Presentation dashboards are assembled from selectable metric
-#' modules, while the validation dashboards retain fixed layouts designed for assessing sensor-axis
-#' orientation.
-#'
-#' Synchronisation is determined by `video.start`, which identifies the sensor-clock time represented by
-#' the first frame of `video`. The function does not estimate or correct clock offsets. Video timestamps
-#' should therefore be checked with [getVideoMetadata()] and, where necessary, corrected before
-#' rendering. Sensor values and metadata are not modified.
-#'
-#' @param video Path to one source video file.
 #' @param data A `nautilus_tag`, data frame or data table containing the sensor data for one deployment;
 #'   alternatively, a list containing exactly one such dataset. A finite `POSIXct` column named
 #'   `datetime` is required, with unique timestamps. Input is sorted on a copy. Additional required
@@ -28,6 +17,13 @@
 #' @param output Path of the video file to create. The parent directory must already exist. An existing
 #'   file is preserved unless `overwrite = TRUE`. The source video cannot be overwritten. An `.mp4`
 #'   output is recommended for the supported codecs.
+#' @param video Optional path to one source video. The default `NULL` renders only the sensors.
+#' @param start,end Optional finite `POSIXct` bounds on the sensor clock. By default the render spans
+#'   the sensor record, restricted to available footage when supplied. The end time is exclusive.
+#' @param video.start One finite `POSIXct` value giving the sensor-clock time represented by the first
+#'   frame of `video`. `NULL` (default) attempts to read a UTC timestamp in `YYYYMMDD-HHMMSS` or
+#'   `YYMMDD-HHMMSS` form from the file name. A value returned by [getVideoMetadata()] is recommended.
+#'   Supply a non-NULL value only with footage.
 #' @param dashboard Dashboard layout. `"general"` (default), `"compact"`, `"expanded"`, `"ribbon"`
 #'   and `"focus"` are configurable presentation layouts. `"validation"` and
 #'   `"validation-compare"` are fixed sensor-axis review layouts used by [reviewTagMapping()]. See
@@ -38,10 +34,6 @@
 #'   `"paddle_freq"`, `"tbf_hz_peaks"`, `"tbf_hz_wavelet"` and `"pseudo_trajectory"`. Module names
 #'   must be unique after resolving `orientation`. This argument cannot be supplied for the fixed
 #'   validation dashboards.
-#' @param composition Method used to combine the dashboard and footage. `"beside"` (default) adds an
-#'   opaque panel to the left or right of the video, increasing the output width. `"overlay"` places a
-#'   transparent dashboard over the video and preserves the source width and height. The `"ribbon"`
-#'   dashboard requires `"overlay"`.
 #' @param orientation Representation used when `metrics` contains `"orientation"`. `"model"` (default)
 #'   draws a single three-dimensional attitude model with a heading compass and numeric heading, pitch
 #'   and roll. `"dials"` replaces it with three separate gauges. This argument does not change the fixed
@@ -56,21 +48,22 @@
 #'   [overlaySpeciesModel()] object can also be supplied. Use [overlaySpeciesCatalog()]
 #'   to list species and motion profiles. Retired generic names `"shark"`, `"cetacean"`
 #'   and `"fish"` are not aliases; select an explicit species instead.
-#' @param video.start One finite `POSIXct` value giving the sensor-clock time represented by the first
-#'   frame of `video`. `NULL` (default) attempts to read a UTC timestamp in `YYYYMMDD-HHMMSS` or
-#'   `YYMMDD-HHMMSS` form from the file name. A value returned by [getVideoMetadata()] is recommended.
-#' @param start,end Optional finite `POSIXct` bounds, expressed on the same clock as `video.start` and
-#'   `data$datetime`. `NULL` (default) uses the full temporal overlap between the sensor record and video.
-#'   These arguments can restrict the render to a validation or behavioural interval.
-#' @param side Position of the dashboard: `"right"` (default) or `"left"`. In beside mode it determines
-#'   panel order; in overlay mode it anchors the dashboard to that edge. It is ignored by the full-width
-#'   `"ribbon"` layout.
-#' @param overlay.fps Positive dashboard update rate in frames per second. `NULL` (default) uses 5 fps
-#'   for rigid models and the source video rate when motion is enabled. The source frame rate is retained
-#'   in the output. Lower values reduce rendering time; explicit rates are checked for motion aliasing.
-#' @param panel.width Dashboard width in pixels, or `NULL` (default) to calculate it from the source video
-#'   and selected layout. In overlay mode the automatically calculated width is limited to part of the
-#'   source frame. Ignored by the full-width `"ribbon"` layout.
+#' @param animate Optional logical shortcut. `TRUE` enables default schematic motion when `motion` is
+#'   `NULL`, or uses the supplied control. `FALSE` disables motion. `NULL` (default) leaves `motion` in
+#'   control.
+#' @param motion `NULL` (default) for a rigid model, or [overlayMotionControl()] to enable schematic
+#'   animation. Requires a full orientation model module in a presentation dashboard; animation is
+#'   unavailable in validation dashboards or when `orientation = "dials"`.
+#' @param overlay.fps Dashboard updates per second (at least 0.1). The default is 5 for rigid
+#'   dashboards. With schematic motion the default is 30 for a standalone dashboard or the source
+#'   frame rate with footage. This sets the output frame rate for standalone renders. With footage
+#'   the output keeps the source frame rate. Low rates can undersample schematic motion.
+#' @param canvas.size Standalone output size as `c(width, height)` in even whole pixels. The
+#'   default `NULL` selects 1280 x 720, or 1280 x 240 for `"ribbon"`. Minimum dimensions are
+#'   320 x 360, or 320 x 120 for a ribbon. Allow at least 180 pixels per ribbon module or
+#'   comparison candidate. With footage a supplied size is ignored with a warning.
+#' @param max.sensor.gap Largest sensor interval, in seconds, across which orientation and motion may
+#'   be interpolated (default 1). Missing estimates also break motion segments.
 #' @param depth.window,activity.window Positive context windows in seconds on each side of the current
 #'   frame. `depth.window` controls `"depth"` (default `300`); `activity.window` controls the other
 #'   scrolling scalar modules (default `30`). Module-specific values in `metric.windows` take precedence.
@@ -78,6 +71,16 @@
 #'   the current frame, for selected scrolling modules. For example,
 #'   `c(depth = 600, vedba = 20, pseudo_trajectory = 120)`. Names must identify modules selected for the
 #'   current dashboard; non-scrolling modules cannot be assigned a window. Default `NULL`.
+#' @param composition Method used to combine the dashboard and footage. `"beside"` (default) adds an
+#'   opaque panel to the left or right of the video, increasing the output width. `"overlay"` places a
+#'   transparent dashboard over the video and preserves the source width and height. With footage the `"ribbon"`
+#'   dashboard requires `"overlay"`.
+#' @param side Position of the dashboard: `"right"` (default) or `"left"`. In beside mode it determines
+#'   panel order; in overlay mode it anchors the dashboard to that edge. It is ignored by the full-width
+#'   `"ribbon"` layout.
+#' @param panel.width Dashboard width in pixels, or `NULL` (default) to calculate it from the source video
+#'   and selected layout. In overlay mode the automatically calculated width is limited to part of the
+#'   source frame. Ignored by the full-width `"ribbon"` layout.
 #' @param background.alpha Opacity of the local module backplates in overlay mode, between `0` and `1`
 #'   (default `0.72`). Text, traces and indicators remain opaque, and areas outside the modules remain
 #'   transparent. Ignored in beside mode.
@@ -87,43 +90,49 @@
 #'   Each row defines one candidate: `label` supplies its displayed name, while `pitch` and `roll` contain
 #'   the names of the corresponding columns in `data`. Required for `"validation-compare"` and otherwise
 #'   ignored.
-#' @param crf Non-negative constant-rate-factor value used by software encoders (default `23`). Lower
-#'   values generally increase output quality and file size. Ignored when a macOS VideoToolbox hardware
-#'   encoder is used.
 #' @param codec Output codec family: `"hevc"` (default) or `"h264"`. HEVC generally produces smaller
 #'   files and is written with the `hvc1` tag for QuickTime compatibility. H.264 has broader playback
 #'   support and is preferable for distribution. The function uses a macOS hardware encoder when
 #'   available and retries with the corresponding software encoder if the hardware session fails.
-#' @param keep.temp Logical; whether to retain the intermediate dashboard video or transparent PNG frame
+#' @param crf Non-negative constant-rate-factor value used by software encoders (default `23`). Lower
+#'   values generally increase output quality and file size. Ignored when a macOS VideoToolbox hardware
+#'   encoder is used.
+#' @param overwrite Whether to overwrite an existing output (default `FALSE`). The output path must
+#'   always differ from the source video.
+#' @param keep.temp Logical; whether to retain the intermediate dashboard video or PNG frame
 #'   directory for diagnosis (default `FALSE`).
 #' @param verbose How much detail to print: `0`/`"quiet"`, `1`/`"normal"`, or `2`/`"detailed"`
 #'   (default). Normal and detailed output include separate progress indicators for dashboard-frame
-#'   rendering and FFmpeg composition when the console supports live progress output. Detailed output
+#'   rendering and FFmpeg encoding when the console supports live progress output. Detailed output
 #'   prints each FFmpeg call as runnable R code. Use `keep.temp = TRUE` to replay it in the same session.
-#' @param motion `NULL` (default) for a rigid model, or [overlayMotionControl()] to enable schematic
-#'   animation. Requires a full orientation model module in a presentation dashboard; animation is
-#'   unavailable in validation dashboards or when `orientation = "dials"`.
-#' @param max.sensor.gap Largest sensor interval, in seconds, across which orientation and motion may
-#'   be interpolated (default 1). Missing estimates also break motion segments.
-#' @param overwrite Whether to overwrite an existing output (default `FALSE`). The output path must
-#'   always differ from the source video.
-#' @param animate Optional logical shortcut. `TRUE` enables default schematic motion when `motion` is
-#'   `NULL`, or uses the supplied control. `FALSE` disables motion. `NULL` (default) leaves `motion` in
-#'   control.
 #'
 #' @details
+#' ## Sensor-only previews
+#'
+#' Call `renderOverlayVideo(data, output)` for a silent dashboard on an opaque black canvas.
+#' The dashboard uses the full frame. Wide layouts can place a leading attitude model or track
+#' alongside the traces. A ribbon uses a single row of modules above the timestamp.
+#' Set `dashboard = "focus", metrics = "orientation"` to inspect just the model.
+#' Explicit `composition`, `side`, `background.alpha` and non-NULL `panel.width` are ignored
+#' with one warning. A non-NULL `video.start` is an error.
+#'
+#' Each frame is drawn at the output resolution and saved as a temporary PNG. For a short
+#' preview use `start` and `end`. With both bounds omitted and more than 3,600 frames, normal
+#' and detailed logging show a notice before drawing. Rendering continues automatically.
+#'
 #' ## Time alignment and rendered interval
 #'
-#' `video.start` is the only synchronisation anchor: it must give the time, on the sensor clock, of the
-#' first source-video frame. If it is omitted, the file-name timestamp is interpreted as UTC. No
-#' time-zone conversion, device-clock correction or cross-correlation is performed during rendering.
-#' Where video and sensor clocks differ, resolve that discrepancy through [getVideoMetadata()] and
-#' [getVideoClockCorrections()] before calling this function.
+#' With footage, `video.start` identifies the time of the first frame on the sensor clock.
+#' If omitted, the file-name timestamp is interpreted as UTC. Resolve clock offsets before
+#' rendering using [getVideoMetadata()] and [getVideoClockCorrections()].
 #'
-#' The rendered interval is the intersection of the video coverage, the sensor coverage, and any
-#' `start`/`end` bounds. The function stops if that intersection is empty. Scalar values use the most
-#' recent sensor observation at or before the frame time. Pitch is linearly interpolated, while roll
-#' and heading follow their shortest angular arc. Missing values and intervals longer than
+#' The requested bounds are clipped to the first and last sensor timestamps and, with footage,
+#' the video coverage. The interval must have positive duration. Frames start at the clipped
+#' lower bound and advance in steps of `1 / overlay.fps` up to the exclusive upper bound.
+#' A partial final frame rounds the standalone output duration up to a whole frame.
+#' Scalar values use the most recent sensor observation at or before the frame time.
+#' Pitch is linearly interpolated. Roll and heading follow their shortest angular arc.
+#' Missing values and intervals longer than
 #' `max.sensor.gap` are not bridged. The timestamp shows the actual dashboard frame time in UTC.
 #'
 #' ## Dashboard layouts
@@ -131,13 +140,13 @@
 #' \describe{
 #'   \item{`"general"`}{Full presentation dashboard. Its preset contains `"orientation"`, `"depth"`,
 #'     `"vedba"` and `"vertical_velocity"`. It supports both composition modes.}
-#'   \item{`"compact"`}{Narrow stacked dashboard. Its preset contains `"orientation"`, `"depth"` and
+#'   \item{`"compact"`}{Reduced dashboard. Its preset contains `"orientation"`, `"depth"` and
 #'     `"vedba"`.}
 #'   \item{`"expanded"`}{Wide dashboard led by `"pseudo_trajectory"`, followed by orientation and
 #'     scrolling depth and activity context. The input must normally be the output of
 #'     [reconstructTrack()].}
-#'   \item{`"ribbon"`}{Full-width lower-third overlay. Its preset contains `"depth"`, `"vedba"` and
-#'     `"vertical_velocity"`; at most four modules can be selected.}
+#'   \item{`"ribbon"`}{Full-width banner, placed at the lower edge with footage. Its preset contains
+#'     `"depth"`, `"vedba"` and `"vertical_velocity"`. Select up to four modules.}
 #'   \item{`"focus"`}{Emphasises the first selected module and presents the remaining modules as compact
 #'     current-value tiles.}
 #'   \item{`"validation"`}{Fixed sensor-axis review dashboard containing one large pitch/roll attitude
@@ -237,7 +246,8 @@
 #' source dimensions. The source video frame rate is retained, while dashboard graphics are updated at
 #' `overlay.fps`. Source audio is included in the rendered interval where present.
 #'
-#' Rendering requires the \pkg{av} and \pkg{processx} (>= 3.5.3) packages and an FFmpeg executable on the system path.
+#' Rendering requires the \pkg{processx} package (>= 3.5.3) and FFmpeg on the system path.
+#' With footage, the \pkg{av} package is also required.
 #' Beside mode stores the dashboard as a compact video, or as PNG frames when the temporary directory
 #' contains a percent sign. Overlay mode stores transparent PNG frames so their
 #' alpha channel is preserved until the final FFmpeg composition. Temporary material is removed after a
@@ -253,18 +263,27 @@
 #' @examples
 #' \dontrun{
 #' tag <- processed[["PIN_CAM_01"]]
+#' t0 <- min(tag$datetime)
+#'
+#' # Preview 15 seconds of sensor data without footage.
+#' renderOverlayVideo(tag, "preview.mp4", start = t0, end = t0 + 15)
+#' renderOverlayVideo(tag, "banner.mp4", end = t0 + 15, dashboard = "ribbon",
+#'                    canvas.size = c(1920, 360))
+#'
+#' # With tail-beat estimates, inspect the animated model at 30 fps.
+#' renderOverlayVideo(tag, "motion.mp4", end = t0 + 15, dashboard = "focus",
+#'                    metrics = "orientation", animate = TRUE)
+#'
 #' video_metadata <- getVideoMetadata("./videos/PIN_CAM_01")
 #'
 #' # Render the default presentation dashboard beside the footage.
-#' renderOverlayVideo(video = video_metadata$file[1],
-#'                    data = tag,
-#'                    output = "./overlay/PIN_CAM_01.mp4",
+#' renderOverlayVideo(tag, "./overlay/PIN_CAM_01.mp4",
+#'                    video = video_metadata$file[1],
 #'                    video.start = video_metadata$start[1])
 #'
 #' # Place a selected set of modules directly over the video.
-#' renderOverlayVideo(video = video_metadata$file[1],
-#'                    data = tag,
-#'                    output = "./overlay/PIN_CAM_01_compact.mp4",
+#' renderOverlayVideo(tag, "./overlay/PIN_CAM_01_compact.mp4",
+#'                    video = video_metadata$file[1],
 #'                    dashboard = "compact",
 #'                    metrics = c("orientation", "depth", "vedba"),
 #'                    composition = "overlay",
@@ -273,74 +292,89 @@
 #'
 #' # Animate the model using estimated tail-beat frequency and amplitude.
 #' # tag must include the paired tbf_hz_* and tbf_amplitude_* columns.
-#' renderOverlayVideo(video = video_metadata$file[1],
-#'                    data = tag,
-#'                    output = "./overlay/PIN_CAM_01_animated.mp4",
+#' renderOverlayVideo(tag, "./overlay/PIN_CAM_01_animated.mp4",
+#'                    video = video_metadata$file[1],
 #'                    composition = "overlay",
 #'                    animate = TRUE,
 #'                    video.start = video_metadata$start[1])
 #'
 #' # Replace the combined orientation model with separate gauges.
-#' renderOverlayVideo(video = video_metadata$file[1],
-#'                    data = tag,
-#'                    output = "./overlay/PIN_CAM_01_dials.mp4",
+#' renderOverlayVideo(tag, "./overlay/PIN_CAM_01_dials.mp4",
+#'                    video = video_metadata$file[1],
 #'                    orientation = "dials",
 #'                    video.start = video_metadata$start[1])
 #'
 #' # Use a different schematic body model without changing the sensor mapping.
-#' renderOverlayVideo(video = video_metadata$file[1],
-#'                    data = tag,
-#'                    output = "./overlay/PIN_CAM_01_cetacean.mp4",
+#' renderOverlayVideo(tag, "./overlay/PIN_CAM_01_cetacean.mp4",
+#'                    video = video_metadata$file[1],
 #'                    orientation.model = "dolphin",
 #'                    video.start = video_metadata$start[1])
 #'
 #' # Give the reconstructed pseudo-trajectory priority in an expanded dashboard.
 #' tracked <- reconstructTrack(list(PIN_CAM_01 = tag))
-#' renderOverlayVideo(video = video_metadata$file[1],
-#'                    data = tracked[["PIN_CAM_01"]],
-#'                    output = "./overlay/PIN_CAM_01_track.mp4",
+#' renderOverlayVideo(tracked[["PIN_CAM_01"]], "./overlay/PIN_CAM_01_track.mp4",
+#'                    video = video_metadata$file[1],
 #'                    dashboard = "expanded",
 #'                    video.start = video_metadata$start[1])
 #' }
 #' @export
 
-renderOverlayVideo <- function(video,
-                               data,
+renderOverlayVideo <- function(data,
                                output,
+                               video = NULL,
+                               start = NULL,
+                               end = NULL,
+                               video.start = NULL,
                                dashboard = c("general", "compact", "expanded", "ribbon", "focus",
                                              "validation", "validation-compare"),
                                metrics = NULL,
-                               composition = c("beside", "overlay"),
                                orientation = c("model", "dials"),
                                orientation.model = "blue_shark",
-                               video.start = NULL,
-                               start = NULL,
-                               end = NULL,
-                               side = c("right", "left"),
+                               animate = NULL,
+                               motion = NULL,
                                overlay.fps = NULL,
-                               panel.width = NULL,
+                               canvas.size = NULL,
+                               max.sensor.gap = 1,
                                depth.window = 300,
                                activity.window = 30,
                                metric.windows = NULL,
+                               composition = c("beside", "overlay"),
+                               side = c("right", "left"),
+                               panel.width = NULL,
                                background.alpha = 0.72,
                                caption = NULL,
                                candidates = NULL,
-                               crf = 23,
                                codec = c("hevc", "h264"),
-                               keep.temp = FALSE,
-                               verbose = "detailed",
-                               motion = NULL,
-                               max.sensor.gap = 1,
+                               crf = 23,
                                overwrite = FALSE,
-                               animate = NULL) {
+                               keep.temp = FALSE,
+                               verbose = "detailed") {
 
   start.time <- Sys.time()
   lvl <- .verbosity(verbose)
   dashboard <- match.arg(dashboard)
-  composition <- match.arg(composition)
   orientation <- match.arg(orientation)
-  side <- match.arg(side)
   codec <- match.arg(codec)
+  standalone <- is.null(video)
+  if (standalone) {
+    if (!is.null(video.start))
+      .abort("{.arg video.start} requires a source video. Use {.arg start} to select a sensor interval.")
+    ignored <- c(if (!missing(composition)) "composition", if (!missing(side)) "side",
+                 if (!is.null(panel.width)) "panel.width", if (!missing(background.alpha)) "background.alpha")
+    if (length(ignored))
+      cli::cli_warn("Ignoring {.arg {ignored}} when {.code video = NULL}. The dashboard fills the canvas.")
+    composition <- "standalone"
+  } else {
+    .assert_string(video, "video")
+    composition <- match.arg(composition)
+    side <- match.arg(side)
+    .assert_number(background.alpha, "background.alpha", min = 0, max = 1)
+    .assert_number(panel.width, "panel.width", min = 1, null_ok = TRUE)
+    if (dashboard == "ribbon" && composition != "overlay")
+      .abort("The {.val ribbon} dashboard requires {.code composition = \"overlay\"} with footage.")
+    if (!is.null(canvas.size))
+      cli::cli_warn("Ignoring {.arg canvas.size} because {.arg video} supplies the source dimensions.")
+  }
   if (!is.null(animate)) {
     .assert_flag(animate, "animate")
     if (!animate) motion <- NULL
@@ -350,28 +384,22 @@ renderOverlayVideo <- function(video,
   .assert_number(max.sensor.gap, "max.sensor.gap", min = .Machine$double.eps)
   .assert_flag(overwrite, "overwrite")
   .assert_flag(keep.temp, "keep.temp")
-  .assert_string(video, "video")
   .assert_writable_file(output, "output", null_ok = FALSE)
   if (file.exists(output) && !overwrite)
     .abort("Output already exists. Choose a separate {.arg output} path or explicitly set {.code overwrite = TRUE}.")
-  if (identical(normalizePath(video, mustWork = FALSE), normalizePath(output, mustWork = FALSE)))
+  if (!standalone && identical(normalizePath(video, mustWork = FALSE), normalizePath(output, mustWork = FALSE)))
     .abort("The output path must differ from the source video.")
   if (!is.null(motion) && dashboard %in% c("validation", "validation-compare"))
     .abort("Schematic motion is disabled for axis-validation dashboards; use a presentation dashboard.")
   .assert_number(crf, "crf", min = 0)
   .assert_number(depth.window, "depth.window", min = 0.1)
   .assert_number(activity.window, "activity.window", min = 0.1)
-  .assert_number(background.alpha, "background.alpha", min = 0)
-  if (background.alpha > 1) .abort("{.arg background.alpha} must lie between zero and one.")
-  if (!is.null(panel.width)) .assert_number(panel.width, "panel.width", min = 1)
-  if (identical(dashboard, "ribbon") && !identical(composition, "overlay"))
-    .abort("The {.val ribbon} dashboard requires {.code composition = \"overlay\"}.")
   if (dashboard == "validation-compare" &&
       (is.null(candidates) || !all(c("label", "pitch", "roll") %in% names(candidates)) || !nrow(candidates)))
     .abort("{.arg candidates} (a data.frame with {.field label}/{.field pitch}/{.field roll}) is required for the compare dashboard.")
   if (dashboard %in% c("validation", "validation-compare") && !is.null(metrics))
     .abort("{.arg metrics} cannot be supplied for the fixed {.val {dashboard}} dashboard.")
-  if (!file.exists(video)) .abort("Video file not found: {.file {video}}.")
+  if (!standalone && !file.exists(video)) .abort("Video file not found: {.file {video}}.")
   if (!dir.exists(dirname(normalizePath(output, mustWork = FALSE)))) .abort("Output directory does not exist: {.file {dirname(output)}}.")
 
   # resolve the sensor data to a single data.table with the columns this dashboard needs
@@ -383,6 +411,8 @@ renderOverlayVideo <- function(video,
   data <- data.table::copy(data.table::as.data.table(data))
   plan <- .resolveDashboardPlan(dashboard, metrics, orientation, orientation.model, candidates,
                                 depth.window, activity.window, metric.windows)
+  plan$standalone <- standalone
+  if (standalone) canvas.size <- .overlayCanvasSize(canvas.size, plan, candidates)
   need <- .dashboardColumns(dashboard, candidates, plan$metrics, orientation)
   miss <- setdiff(need, names(data))
   if (length(miss)) .abort(c("{.arg data} is missing {cli::qty(miss)}column{?s} required by the {.val {dashboard}} dashboard: {.val {miss}}.",
@@ -399,50 +429,85 @@ renderOverlayVideo <- function(video,
   prepared.model <- .prepareOverlayModel(orientation.model, max.angle)
   motion <- .resolveOverlayMotion(motion, data, prepared.model)
 
-  # heavy dependencies (checked only once the inputs are known good)
-  ffmpeg <- .overlayFfmpegBin()
-
-  # probe the source video (dimensions, frame rate, duration)
-  info <- av::av_video_info(video)
-  v_fps <- info$video$framerate; v_w <- info$video$width; v_h <- info$video$height; v_dur <- info$duration
-  if (!is.finite(v_h) || !is.finite(v_w) || !is.finite(v_fps) || !is.finite(v_dur) ||
-      v_w <= 0 || v_h <= 0 || v_fps <= 0 || v_dur <= 0)
-    .abort("Could not read valid dimensions, frame rate, and duration from the source video.")
-  if (v_h < 360)
-    .abort(c("The source video is too short (height {v_h}px) for the dashboard panel.",
-             "i" = "{.fn renderOverlayVideo} needs a video at least 360px tall."))
-
-  if (is.null(overlay.fps)) overlay.fps <- if (is.null(motion)) 5 else v_fps
-
-  # sync anchor: sensor datetime of the video's first frame
-  if (is.null(video.start)) {
-    video.start <- .videoStartFromFilename(video)
-    if (is.null(video.start)) .abort(c("Could not determine {.arg video.start} from the file name.",
-                                       "i" = "Pass {.arg video.start} (POSIXct of the first video frame) explicitly."))
-  }
-  if (!inherits(video.start, "POSIXct") || length(video.start) != 1L || !is.finite(as.numeric(video.start)))
-    .abort("{.arg video.start} must be one finite POSIXct value.")
   if (!is.null(start) && (!inherits(start, "POSIXct") || length(start) != 1L || !is.finite(as.numeric(start))))
     .abort("{.arg start} must be one finite POSIXct value or NULL.")
   if (!is.null(end) && (!inherits(end, "POSIXct") || length(end) != 1L || !is.finite(as.numeric(end))))
     .abort("{.arg end} must be one finite POSIXct value or NULL.")
 
-  # the renderable window = overlap of (video coverage) and (sensor coverage), clipped to start/end
-  v_lo <- video.start; v_hi <- video.start + v_dur
-  s_lo <- min(data$datetime); s_hi <- max(data$datetime)
-  clip_lo <- max(v_lo, s_lo, if (!is.null(start)) start else v_lo)
-  clip_hi <- min(v_hi, s_hi, if (!is.null(end))   end   else v_hi)
-  clip_dur <- as.numeric(difftime(clip_hi, clip_lo, units = "secs"))
-  if (!is.finite(clip_dur) || clip_dur <= 0)
-    .abort("The requested window does not overlap the video/sensor coverage.")
-  seek_secs <- as.numeric(difftime(clip_lo, video.start, units = "secs"))   # offset into the source video
+  # Start on the sensor clock. A camera further limits the available interval.
+  clip_lo <- max(data$datetime[1L], start)
+  clip_hi <- min(data$datetime[nrow(data)], end)
+  if (standalone) {
+    if (is.null(overlay.fps)) overlay.fps <- if (is.null(motion)) 5 else 30
+    panel_w <- canvas.size[1L]
+    panel_h <- canvas.size[2L]
+    plan$wide <- panel_w >= 1.25 * panel_h
+    source_info <- sprintf("Sensor data only (%dx%d canvas)", panel_w, panel_h)
+  } else {
+    ffmpeg <- .overlayFfmpegBin()
+    info <- av::av_video_info(video)
+    v_fps <- info$video$framerate
+    v_w <- info$video$width
+    v_h <- info$video$height
+    v_dur <- info$duration
+    if (!is.finite(v_h) || !is.finite(v_w) || !is.finite(v_fps) || !is.finite(v_dur) ||
+        v_w <= 0 || v_h <= 0 || v_fps <= 0 || v_dur <= 0)
+      .abort("Could not read valid dimensions, frame rate, and duration from the source video.")
+    if (v_h < 360)
+      .abort(c("The source video is too short (height {v_h}px) for the dashboard panel.",
+               "i" = "{.fn renderOverlayVideo} needs a video at least 360px tall."))
+    if (is.null(overlay.fps)) overlay.fps <- if (is.null(motion)) 5 else v_fps
+    if (is.null(video.start)) {
+      video.start <- .videoStartFromFilename(video)
+      if (is.null(video.start)) .abort(c("Could not determine {.arg video.start} from the file name.",
+                                         "i" = "Pass {.arg video.start} (POSIXct of the first video frame) explicitly."))
+    }
+    if (!inherits(video.start, "POSIXct") || length(video.start) != 1L || !is.finite(as.numeric(video.start)))
+      .abort("{.arg video.start} must be one finite POSIXct value.")
+    clip_lo <- max(clip_lo, video.start)
+    clip_hi <- min(clip_hi, video.start + v_dur)
+    seek_secs <- as.numeric(difftime(clip_lo, video.start, units = "secs"))
+    source_info <- sprintf("%s (%dx%d, %g fps)", basename(video), v_w, v_h, v_fps)
 
+    if (dashboard == "ribbon") {
+      panel_w <- as.integer(v_w)
+      panel_h <- .evenDimension(round(v_h * 0.30))
+    } else {
+      factor <- switch(dashboard, expanded = 0.72, `validation-compare` = 0.85, compact = 0.45,
+                       focus = 0.50, 0.55)
+      panel_w <- if (is.null(panel.width)) as.integer(round(v_h * factor)) else as.integer(panel.width)
+      if (composition == "overlay") panel_w <- min(panel_w, as.integer(round(v_w * 0.48)))
+      panel_w <- .evenDimension(panel_w)
+      panel_h <- as.integer(v_h)
+    }
+    if (panel_w < 180L || panel_h < 120L)
+      .abort("The resolved dashboard dimensions are too small to render legibly.")
+  }
+
+  clip_dur <- as.numeric(difftime(clip_hi, clip_lo, units = "secs"))
+  if (!is.finite(clip_dur) || clip_dur <= 0) {
+    if (standalone)
+      .abort("The requested window must span a positive duration within the sensor record.")
+    .abort("The requested window does not overlap the video/sensor coverage.")
+  }
+  n_frames <- ceiling(clip_dur * overlay.fps)
+  if (!is.finite(n_frames) || n_frames > .Machine$integer.max)
+    .abort("Too many frames to render. Shorten the interval with {.arg start} and {.arg end}.")
+  # POSIXct subtraction can round a fractional interval just above a frame boundary.
+  if (n_frames > 1 && clip_lo + (n_frames - 1) / overlay.fps >= clip_hi)
+    n_frames <- n_frames - 1
+  placement <- if (standalone) "full canvas" else if (dashboard == "ribbon") "lower edge" else side
+  duration_label <- if (clip_dur < 1) sprintf("%.3g s", clip_dur) else .fmt_duration(clip_dur)
   .log_header(lvl, "renderOverlayVideo", "Rendering the sensor dashboard",
-              bullets = c(sprintf("Source: %s (%dx%d, %g fps)", basename(video), v_w, v_h, v_fps),
-                          sprintf("Clip: %s for %s", format(clip_lo, "%H:%M:%S"), .fmt_duration(clip_dur))),
+              bullets = c(paste("Source:", source_info),
+                          sprintf("Clip: %s for %s (%s frames)", format(clip_lo, "%H:%M:%S"),
+                                  duration_label, format(n_frames, big.mark = ",", scientific = FALSE))),
               arrow = sprintf("Dashboard: %s \u00b7 %s \u00b7 %g fps \u00b7 %s",
-                              dashboard, composition, overlay.fps,
-                              if (dashboard == "ribbon") "lower edge" else side))
+                              dashboard, composition, overlay.fps, placement))
+  if (standalone && is.null(start) && is.null(end) && n_frames > 3600)
+    .log_attention(lvl, "Rendering the full sensor record may take considerable time and temporary disk space. ",
+                   "For a shorter preview, specify start and end.")
+  if (standalone) ffmpeg <- .overlayFfmpegBin(require.av = FALSE)
 
   # subset sensor data to the clip plus window padding (so per-frame lookups stay cheap)
   pad <- max(c(depth.window, activity.window, unname(plan$windows)), na.rm = TRUE)
@@ -451,34 +516,24 @@ renderOverlayVideo <- function(video,
   clip <- context$clip
 
   # Prepare the dashboard clock and interpolated orientation/motion before drawing.
-  n_frames <- max(1L, as.integer(ceiling(clip_dur * overlay.fps)))
   frame_times <- clip_lo + (seq_len(n_frames) - 1) / overlay.fps
   # Full deployment integration preserves phase when start/end or plot windows change.
   pitch.cols <- unique(c("pitch", candidates$pitch))
   roll.cols <- unique(c("roll", candidates$roll))
   frame.state <- .prepareOverlayFrameState(data, frame_times, motion, max.sensor.gap,
                                            pitch.cols, roll.cols)
-  .checkOverlayMotionRate(frame.state, overlay.fps, v_fps)
+  .checkOverlayMotionRate(frame.state, overlay.fps, if (standalone) NULL else v_fps)
 
-  if (identical(dashboard, "ribbon")) {
-    panel_w <- as.integer(v_w)
-    panel_h <- .evenDimension(round(v_h * 0.30))
-  } else {
-    factor <- switch(dashboard, expanded = 0.72, `validation-compare` = 0.85, compact = 0.45,
-                     focus = 0.50, 0.55)
-    panel_w <- if (is.null(panel.width)) as.integer(round(v_h * factor)) else as.integer(panel.width)
-    if (composition == "overlay") panel_w <- min(panel_w, as.integer(round(v_w * 0.48)))
-    panel_w <- .evenDimension(panel_w)
-    panel_h <- as.integer(v_h)
-  }
-  if (panel_w < 180L || panel_h < 120L)
-    .abort("The resolved dashboard dimensions are too small to render legibly.")
-  if (composition == "overlay" && panel_w > v_w)
-    .abort("{.arg panel.width} cannot exceed the source width in overlay mode.")
   theme <- .overlayTheme(composition, background.alpha)
-  # font size scaled to the panel so the dashboard stays legible when the whole composite is viewed at a
-  # normal (down-scaled) resolution - the main readability lever
-  ps <- max(14L, as.integer(round(min(panel_w, panel_h) / 30)))
+  if (!standalone) {
+    ps <- max(14L, round(min(panel_w, panel_h) / 30))
+  } else if (dashboard == "ribbon") {
+    ps <- round(min(panel_h / 12, panel_w / (18 * length(plan$metrics))))
+  } else {
+    # Reserve room for plot margins and labels when custom metrics add extra rows.
+    height.units <- sum(context$layout$heights)
+    ps <- max(8L, round(min(panel_h / max(30, 4.2 * height.units), panel_w / 22)))
+  }
 
   preferred_encoders <- switch(codec, hevc = c("hevc_videotoolbox", "libx265"),
                                       h264 = c("h264_videotoolbox", "libx264"))
@@ -531,25 +586,29 @@ renderOverlayVideo <- function(video,
       grDevices::dev.off(dashboard_device)
       .log_progress_done(frame_pb)
     })
-    dashboard_input <- c("-framerate", sprintf("%g", overlay.fps), "-pattern_type", "sequence",
+    dashboard_input <- c("-framerate", sprintf("%.12g", overlay.fps), "-pattern_type", "sequence",
                          "-start_number", "1", "-i", frame_pattern)
   }
 
-  # ---- one FFmpeg pass: trim, composite, map audio and encode the final output ----
+  # The opaque sensor frames already have the final dimensions and frame rate.
   tag_arg <- if (codec == "hevc") c("-tag:v", "hvc1")
-  if (composition == "beside") {
-    stack <- if (side == "right") "[base][ov]hstack=inputs=2[vout]" else "[ov][base]hstack=inputs=2[vout]"
-    filt <- sprintf("[0:v]setsar=1[base];[1:v]fps=%g,scale=%d:%d:flags=lanczos,format=rgba,setsar=1[ov];%s",
-                    v_fps, panel_w, v_h, stack)
+  if (standalone) {
+    input_args <- c("-y", dashboard_input, "-map", "0:v:0", "-an")
   } else {
-    xy <- if (dashboard == "ribbon") c("0", "main_h-overlay_h") else
-      if (side == "right") c("main_w-overlay_w", "0") else c("0", "0")
-    filt <- sprintf("[0:v]setsar=1[base];[1:v]fps=%g,format=rgba,setsar=1[ov];[base][ov]overlay=x=%s:y=%s:shortest=1:format=auto[vout]",
-                    v_fps, xy[1], xy[2])
+    if (composition == "beside") {
+      stack <- if (side == "right") "[base][ov]hstack=inputs=2[vout]" else "[ov][base]hstack=inputs=2[vout]"
+      filt <- sprintf("[0:v]setsar=1[base];[1:v]fps=%g,scale=%d:%d:flags=lanczos,format=rgba,setsar=1[ov];%s",
+                      v_fps, panel_w, v_h, stack)
+    } else {
+      xy <- if (dashboard == "ribbon") c("0", "main_h-overlay_h") else
+        if (side == "right") c("main_w-overlay_w", "0") else c("0", "0")
+      filt <- sprintf("[0:v]setsar=1[base];[1:v]fps=%g,format=rgba,setsar=1[ov];[base][ov]overlay=x=%s:y=%s:shortest=1:format=auto[vout]",
+                      v_fps, xy[1], xy[2])
+    }
+    input_args <- c("-y", "-ss", sprintf("%.3f", seek_secs), "-t", sprintf("%.3f", clip_dur),
+                    "-i", normalizePath(video, winslash = "/"), dashboard_input,
+                    "-filter_complex", filt, "-map", "[vout]", "-map", "0:a?", "-t", sprintf("%.3f", clip_dur))
   }
-  input_args <- c("-y", "-ss", sprintf("%.3f", seek_secs), "-t", sprintf("%.3f", clip_dur),
-                  "-i", normalizePath(video, winslash = "/"), dashboard_input,
-                  "-filter_complex", filt, "-map", "[vout]", "-map", "0:a?", "-t", sprintf("%.3f", clip_dur))
   destination <- file.path(normalizePath(dirname(output), winslash = "/"), basename(output))
   failures <- character()
   for (i in seq_along(encoders)) {

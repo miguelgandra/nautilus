@@ -348,6 +348,13 @@ plotTracks(track)
 exportForSSM(track)        # prepare input for a state-space model
 ```
 
+**Sensor preview.** Render a short, silent dashboard from one processed deployment.
+
+```{r branch-preview}
+tag <- tags[[1]]
+renderOverlayVideo(tag, "preview.mp4", end = min(tag$datetime) + 15)
+```
+
 **Onboard video.** Recover recording timestamps (with an OCR fallback for the on-screen
 clock), align sensor data to filmed intervals, annotate behaviours, and render sensor
 overlays.
@@ -358,9 +365,9 @@ tags  <- filterVideoPeriod(tags, vmeta)
 tags  <- annotateData(tags, annotations)   # `annotations`: your scored event windows
 id <- vmeta$ID[1]
 renderOverlayVideo(
-  video       = vmeta$file[1],
   data        = tags[[id]],
   output      = file.path("overlay", paste0(id, ".mp4")),
+  video       = vmeta$file[1],
   video.start = vmeta$start[1]
 )
 ```

@@ -1348,6 +1348,11 @@ overlaySpeciesCatalog <- function() {
             cy <- model$appearance$compass[2]
             radius <- model$appearance$compass[3]
         }
+        if (isTRUE(theme$standalone) && !is.null(label)) {
+            # Short, wide modules have room to move the compass clear of the title.
+            label.edge <- graphics::strwidth(label, cex = 1.35, font = 2) / 2
+            cx <- max(cx, min(label.edge + radius + 0.12, graphics::par("usr")[2] - radius))
+        }
         graphics::symbols(cx, cy, circles = radius, inches = FALSE, add = TRUE, bg = grDevices::adjustcolor("black",
             0.72), fg = theme$muted)
         graphics::text(cx, cy + radius + 0.08, "N", cex = 0.55, font = 2, col = theme$text)

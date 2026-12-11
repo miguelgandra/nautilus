@@ -2,10 +2,19 @@
 
 ## Video rendering
 
+* `renderOverlayVideo(data, output, video = NULL, ...)` renders a silent sensor
+  dashboard on black. **The positional argument order has changed.** Move the
+  deployment and destination first and supply footage with `video = path`.
+  Standalone renders default to 1280 x 720 (1280 x 240 for a ribbon). Set
+  `canvas.size` to change the dimensions and `overlay.fps` to change the frame rate.
+  Use `start` and `end` for a short preview. Unbounded sensor renders above 3,600
+  frames log a reminder before drawing.
+
 * `renderOverlayVideo()` now passes filenames and filter graphs directly to FFmpeg
   on Windows, macOS and Linux. Video rendering requires the suggested package
-  `processx` (>= 3.5.3) alongside `av`. Failed encodes report FFmpeg's diagnostic
-  output. Use `keep.temp = TRUE` and `verbose = "detailed"` to replay the printed
+  `processx` (>= 3.5.3) and rendering with footage also requires `av`. Failed
+  encodes report FFmpeg's diagnostic output. Use `keep.temp = TRUE` and
+  `verbose = "detailed"` to replay the printed
   command against the retained dashboard files.
 
 ## Cohort distributions

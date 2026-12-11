@@ -59,9 +59,9 @@
 #' Check the optional tools used by both dashboard rendering entry points.
 #' @keywords internal
 #' @noRd
-.overlayFfmpegBin <- function() {
-  if (!requireNamespace("av", quietly = TRUE))
-    .abort("Video rendering requires {.pkg av}. Install it with {.code install.packages('av')}.")
+.overlayFfmpegBin <- function(require.av = TRUE) {
+  if (require.av && !requireNamespace("av", quietly = TRUE))
+    .abort("Rendering with footage requires {.pkg av}. Install it with {.code install.packages('av')}.")
   if (!requireNamespace("processx", quietly = TRUE) || utils::packageVersion("processx") < "3.5.3")
     .abort("Video rendering requires {.pkg processx} 3.5.3 or later. Install it with {.code install.packages('processx')}.")
   .ffmpegBin()

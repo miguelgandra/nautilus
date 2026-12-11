@@ -275,13 +275,29 @@ that exact time:
 launchVideo("PIN_CAM_01", as.POSIXct("2023-08-31 17:40:00", tz = "UTC"), vmeta)
 ```
 
-And to see the sensors and the footage together, `renderOverlayVideo()` composites a live,
+To inspect a deployment without footage, render a short interval of sensor data. The
+dashboard fills a black 1280 x 720 canvas. A standalone ribbon defaults to 1280 x 240.
+Set `canvas.size = c(width, height)` in even pixels to change either size.
+
+```{r sensor-preview}
+t0 <- min(tag1$datetime)
+renderOverlayVideo(tag1, "preview.mp4", start = t0, end = t0 + 15)
+renderOverlayVideo(tag1, "ribbon.mp4", end = t0 + 15, dashboard = "ribbon")
+```
+
+Standalone video is silent. Its frame rate defaults to 5 fps, or 30 fps with schematic
+motion. Set `overlay.fps` to override it. Without bounds, rendering spans the sensor
+record. Each dashboard frame uses a temporary PNG, so use a short interval for a preview.
+To inspect the model alone, set `dashboard = "focus"` and `metrics = "orientation"`.
+Add `animate = TRUE` after calculating tail-beat frequency and amplitude.
+
+To see the sensors and the footage together, `renderOverlayVideo()` composites a live,
 time-synchronised sensor dashboard beside the video. The default orientation module combines a
 three-dimensional attitude model, a heading compass, and numeric heading/pitch/roll values:
 
 ```{r overlay}
 renderOverlayVideo(
-  vmeta$file[1], tag1, "./overlay/PIN_CAM_01.mp4",
+  tag1, "./overlay/PIN_CAM_01.mp4", video = vmeta$file[1],
   dashboard   = "general",       # 3-D orientation + depth, VeDBA and vertical velocity
   video.start = vmeta$start[1]   # the sync anchor, from getVideoMetadata
 )
@@ -292,7 +308,7 @@ source dimensions and uses local translucent backplates rather than a full opaqu
 
 ```{r overlay-custom}
 renderOverlayVideo(
-  vmeta$file[1], tag1, "./overlay/PIN_CAM_01_compact.mp4",
+  tag1, "./overlay/PIN_CAM_01_compact.mp4", video = vmeta$file[1],
   dashboard   = "compact",
   metrics     = c("orientation", "depth", "vedba"),
   composition = "overlay",
@@ -302,11 +318,10 @@ renderOverlayVideo(
 ```
 
 Set `orientation = "dials"` to replace the combined model with separate heading, pitch, and roll
-dials. When the combined model is used, `orientation.model` selects a schematic `"shark"`,
-`"cetacean"`, `"turtle"`, `"fish"`, or `"manta"` silhouette without changing the sensor values or
-body-axis convention. The cetacean is dolphin-like, the turtle is a hard-shelled sea turtle, and the
-fish is a generic ray-finned fish; none of the models is a species-specific reconstruction.
-The `"ribbon"` preset places time-series modules across the lower third, while `"focus"`
+dials. Set `orientation.model` to a species such as `"blue_shark"`, `"dolphin"`, `"turtle"` or
+`"manta"`. See `overlaySpeciesCatalog()` for the available models and motion profiles.
+With footage the `"ribbon"` preset requires `composition = "overlay"` and places time-series
+modules across the lower third, while `"focus"`
 enlarges the first selected metric. After `reconstructTrack()`, `dashboard = "expanded"` adds a
 fixed-camera 3-D pseudo-trajectory whose past path, future context, surface projection, metric scale,
 and vertical exaggeration are explicit; gaps in the sensor record are not joined by false straight-line
@@ -315,7 +330,7 @@ segments.
 The fixed `"validation"` dashboard draws a large 3-D attitude indicator with heading deliberately
 omitted (roll, not heading, is the cue for a handedness check); `"validation-compare"` shows competing
 mappings side by side. Pass a single deployment (`tags[[1]]`) to `renderOverlayVideo()`.
-Rendering requires FFmpeg on the PATH and the R packages **av** and **processx** (>= 3.5.3).
+Rendering requires FFmpeg on the PATH and **processx** (>= 3.5.3). Footage also requires **av**.
 Install them with `install.packages(c("av", "processx"))`. Normal and detailed verbosity show
 separate progress indicators for drawing the dashboard and encoding the video. To diagnose a failed
 encode, use `keep.temp = TRUE` and `verbose = "detailed"`. You can paste the printed FFmpeg call into

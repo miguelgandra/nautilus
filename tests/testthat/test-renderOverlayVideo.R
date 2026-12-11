@@ -42,19 +42,154 @@ test_that("input validation aborts clearly (before touching av/ffmpeg)", {
   vid <- tempfile(fileext = ".mp4"); file.create(vid); on.exit(unlink(vid), add = TRUE)
   out <- file.path(tempdir(), "out.mp4")
   # missing required sensor column
-  expect_error(renderOverlayVideo(vid, .mk_sensor()[, !"roll"], out, verbose = FALSE),
+  expect_error(renderOverlayVideo(.mk_sensor()[, !"roll"], out, video = vid, verbose = FALSE),
                "missing column", ignore.case = TRUE)
   # missing video file
-  expect_error(renderOverlayVideo(file.path(tempdir(), "nope.mp4"), .mk_sensor(), out, verbose = FALSE),
+  expect_error(renderOverlayVideo(.mk_sensor(), out, video = file.path(tempdir(), "nope.mp4"), verbose = FALSE),
                "not found", ignore.case = TRUE)
   # non-existent output directory
-  expect_error(renderOverlayVideo(vid, .mk_sensor(), "/no/such/dir/out.mp4", verbose = FALSE),
+  expect_error(renderOverlayVideo(.mk_sensor(), "/no/such/dir/out.mp4", video = vid, verbose = FALSE),
                "directory that does not exist", ignore.case = TRUE)
   # codec is a family enum, not a raw ffmpeg encoder name
-  expect_error(renderOverlayVideo(vid, .mk_sensor(), file.path(tempdir(), "o.mp4"), codec = "libx264", verbose = FALSE),
+  expect_error(renderOverlayVideo(.mk_sensor(), out, video = vid, codec = "libx264", verbose = FALSE),
                "should be one of", ignore.case = TRUE)
-  expect_error(renderOverlayVideo(vid, .mk_sensor(), out, orientation.model = "penguin", verbose = FALSE),
+  expect_error(renderOverlayVideo(.mk_sensor(), out, video = vid, orientation.model = "penguin", verbose = FALSE),
                "must be one of", ignore.case = TRUE)
+})
+
+test_that("standalone renders require a valid canvas and a positive sensor interval", {
+  sensor <- .mk_sensor(n = 3)
+  t0 <- sensor$datetime[1]
+  out <- tempfile(fileext = ".mp4")
+  local_mocked_bindings(.overlayFfmpegBin = function(require.av) "ffmpeg", .package = "nautilus")
+  expect_error(renderOverlayVideo(sensor, out, video.start = t0), "video.start")
+  expect_error(renderOverlayVideo(sensor, out, start = 1), "POSIXct")
+  expect_error(renderOverlayVideo(sensor, out, end = t0 - 1), "positive duration")
+  expect_error(renderOverlayVideo(sensor, out, start = t0 + 1, end = t0), "positive duration")
+  expect_error(renderOverlayVideo(sensor[1], out), "positive duration")
+  for (size in list(720, c(640, 360, 2), c(640, Inf), c(NA, 720), c(640, 360.5),
+                    c(639, 360), c(640, 359), c(640, 0), c(640, 200), c(100, 720), "HD")) {
+    expect_error(renderOverlayVideo(sensor, out, canvas.size = size), "canvas.size")
+  }
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "ribbon", canvas.size = c(320, 240)),
+               "canvas.size")
+})
+
+test_that("standalone rendering ignores explicit footage settings in one warning", {
+  sensor <- .mk_sensor(n = 2)
+  out <- withr::local_tempfile(fileext = ".mp4")
+  local_mocked_bindings(
+    .overlayFfmpegBin = function(require.av) {
+      expect_false(require.av)
+      "ffmpeg"
+    },
+    .ffmpegVideoEncoders = function(ffmpeg) "libx265",
+    .drawPreparedOverlayDashboard = function(...) NULL,
+    .runFfmpegWithProgress = function(ffmpeg, args, duration, lvl) {
+      expect_equal(sum(args == "-i"), 1)
+      expect_false(any(args %in% c("-ss", "-filter_complex", "0:a?")))
+      expect_true("-an" %in% args)
+      writeBin(as.raw(1), utils::tail(args, 1))
+      list(status = 0L)
+    }, .package = "nautilus")
+  local_mocked_bindings(png = function(width, height, bg, ...) {
+    expect_equal(c(width, height), c(1280, 240))
+    expect_equal(bg, "#000000")
+    grDevices::pdf(file = NULL)
+  }, .package = "grDevices")
+  warnings <- character()
+  withCallingHandlers(
+    renderOverlayVideo(sensor, out, dashboard = "ribbon", composition = "beside", side = "right",
+                       panel.width = -1, background.alpha = 2, verbose = FALSE),
+    warning = function(w) {
+      warnings <<- c(warnings, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  expect_length(warnings, 1L)
+  for (arg in c("composition", "side", "panel.width", "background.alpha"))
+    expect_match(warnings, arg, fixed = TRUE)
+  expect_error(renderOverlayVideo(sensor, out), "already exists")
+  expect_no_warning(renderOverlayVideo(sensor, out, video = NULL, dashboard = "ribbon",
+                                       panel.width = NULL, overwrite = TRUE, verbose = FALSE))
+})
+
+test_that("full-record notice precedes frame preparation and respects bounds and verbosity", {
+  sensor <- .mk_sensor(n = 2)
+  t0 <- sensor$datetime[1]
+  sensor$datetime[2] <- t0 + 120
+  local_mocked_bindings(
+    .overlayFfmpegBin = function(require.av) "ffmpeg",
+    .prepareOverlayContext = function(...) stop("reached context preparation"),
+    .package = "nautilus")
+  preflight <- function(fps = 30, verbose = "normal", ...) {
+    messages <- capture.output(
+      expect_error(renderOverlayVideo(sensor, tempfile(fileext = ".mp4"), overlay.fps = fps,
+                                      verbose = verbose, ...), "reached context preparation"),
+      type = "message")
+    paste(messages, collapse = " ")
+  }
+  expect_false(grepl("full sensor record", preflight()))
+  sensor$datetime[2] <- t0 + 121
+  notice <- preflight()
+  expect_match(notice, "3,630 frames")
+  expect_match(notice, "full sensor record")
+  expect_match(notice, "start and end")
+  expect_false(grepl("full sensor record", preflight(start = t0)))
+  expect_false(grepl("full sensor record", preflight(end = t0 + 121)))
+  expect_false(grepl("full sensor record", preflight(fps = 5)))
+  expect_identical(preflight(verbose = FALSE), "")
+})
+
+test_that("standalone MP4s use the sensor frame clock, canvas and silent stream", {
+  skip_if_not_installed("av")
+  skip_if_not_installed("processx", "3.5.3")
+  skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
+  sensor <- .mk_sensor(n = 3)
+  t0 <- sensor$datetime[1]
+  dir <- withr::local_tempdir()
+  check <- function(name, size, fps, duration, ...) {
+    out <- file.path(dir, paste0(name, ".mp4"))
+    result <- withVisible(renderOverlayVideo(list(sensor[3:1]), out, codec = "h264", verbose = FALSE, ...))
+    expect_false(result$visible)
+    expect_identical(result$value, out)
+    info <- av::av_video_info(out)
+    expect_equal(c(info$video$width, info$video$height), size)
+    expect_equal(info$video$framerate, fps)
+    expect_equal(info$duration, duration, tolerance = 0.002)
+    expect_true(is.null(info$audio) || nrow(info$audio) == 0L)
+  }
+  check("general", c(1280, 720), 5, 2)
+  check("ribbon", c(1280, 240), 5, 0.2, dashboard = "ribbon", end = t0 + 0.2)
+  check("custom", c(960, 180), 10, 0.3, dashboard = "ribbon", canvas.size = c(960, 180),
+        overlay.fps = 10, start = t0 + 1.75, end = t0 + 5)
+  check("animated", c(640, 360), 30, 0.2, dashboard = "focus", metrics = "orientation",
+        canvas.size = c(640, 360), start = t0 - 1, end = t0 + 0.2, animate = TRUE)
+})
+
+test_that("standalone layouts draw one PNG per frame and clean up their sequences", {
+  sensor <- .mk_sensor(n = 4)
+  candidates <- data.frame(label = c("A", "B"), pitch = "pitch", roll = "roll")
+  frame.dir <- NULL
+  local_mocked_bindings(
+    .overlayFfmpegBin = function(require.av) "ffmpeg",
+    .ffmpegVideoEncoders = function(ffmpeg) "libx265",
+    .runFfmpegWithProgress = function(ffmpeg, args, duration, lvl) {
+      pattern <- args[match("-i", args) + 1L]
+      frame.dir <<- dirname(sprintf(pattern, 1L))
+      expect_identical(list.files(frame.dir), "dashboard_000001.png")
+      writeBin(as.raw(1), utils::tail(args, 1))
+      list(status = 0L)
+    }, .package = "nautilus")
+  draw <- function(...) {
+    out <- withr::local_tempfile(fileext = ".mp4")
+    renderOverlayVideo(sensor, out, end = sensor$datetime[1] + 0.1, verbose = FALSE, ...)
+    expect_false(dir.exists(frame.dir))
+  }
+  for (dashboard in c("general", "compact", "expanded", "focus", "ribbon", "validation"))
+    draw(dashboard = dashboard)
+  draw(dashboard = "validation-compare", candidates = candidates)
+  draw(orientation = "dials", canvas.size = c(540, 960))
+  draw(metrics = names(.overlayMetricRegistry()), canvas.size = c(640, 360))
 })
 
 test_that(".dashboardColumns lists the right required columns per dashboard", {
@@ -93,7 +228,7 @@ test_that("dashboard plans resolve presets, orientation alternatives, and metric
 })
 
 test_that("the compare dashboard requires a candidates spec", {
-  expect_error(renderOverlayVideo(tempfile(fileext = ".mp4"), .mk_sensor(), tempfile(fileext = ".mp4"),
+  expect_error(renderOverlayVideo(.mk_sensor(), tempfile(fileext = ".mp4"),
                                   dashboard = "validation-compare", verbose = FALSE),
                "candidates", ignore.case = TRUE)
 })
@@ -226,9 +361,8 @@ test_that("end-to-end: composites a dashboard panel beside a synthetic source vi
     output = src, width = 480, height = 720, framerate = 30, verbose = FALSE))
   out <- tempfile(fileext = ".mp4"); on.exit(unlink(out), add = TRUE)
   expect_no_error(suppressWarnings(suppressMessages(
-    # Existing positional arguments still map to the same sync anchor.
-    renderOverlayVideo(src, .mk_sensor(t0 = t0, n = 10), out,
-                       "general", NULL, "beside", "model", "blue_shark", t0,
+    # Required inputs first, then optional footage and timing arguments.
+    renderOverlayVideo(.mk_sensor(t0 = t0, n = 10), out, src, NULL, NULL, t0,
                        codec = "h264", crf = 30, verbose = FALSE))))
   expect_true(file.exists(out))
   info <- av::av_video_info(out)
@@ -239,7 +373,7 @@ test_that("end-to-end: composites a dashboard panel beside a synthetic source vi
 
   overlay <- tempfile(fileext = ".mp4"); on.exit(unlink(overlay), add = TRUE)
   expect_no_error(suppressWarnings(suppressMessages(
-    renderOverlayVideo(src, .mk_sensor(t0 = t0, n = 10), overlay,
+    renderOverlayVideo(.mk_sensor(t0 = t0, n = 10), overlay, video = src,
                        dashboard = "compact", metrics = c("depth", "vedba", "pitch"),
                        composition = "overlay", side = "left", video.start = t0,
                        overlay.fps = 5, codec = "h264", crf = 30, verbose = FALSE))))
@@ -249,7 +383,7 @@ test_that("end-to-end: composites a dashboard panel beside a synthetic source vi
 
   manta_out <- tempfile(fileext = ".mp4"); on.exit(unlink(manta_out), add = TRUE)
   expect_no_error(suppressWarnings(suppressMessages(
-    renderOverlayVideo(src, .mk_sensor(t0 = t0, n = 10), manta_out,
+    renderOverlayVideo(.mk_sensor(t0 = t0, n = 10), manta_out, video = src,
                        dashboard = "general", composition = "overlay", orientation.model = "manta",
                        video.start = t0, start = t0, end = t0 + 1,
                        animate = TRUE, overlay.fps = 20, codec = "h264", crf = 30, verbose = FALSE))))
@@ -272,7 +406,7 @@ test_that("HEVC supports an animated custom model beside the video with the hvc1
     rbind(c(1, 2, 3), c(1, 4, 2), c(1, 3, 4), c(2, 4, 3)),
     motion = "lateral", weights = c(0, 1, 1, .5))
   suppressWarnings(suppressMessages(
-    renderOverlayVideo(src, .mk_sensor(t0 = t0, n = 10), out, video.start = t0, overlay.fps = 20,
+    renderOverlayVideo(.mk_sensor(t0 = t0, n = 10), out, video = src, video.start = t0, overlay.fps = 20,
                        orientation.model = custom, motion = overlayMotionControl(),
                        codec = "hevc", verbose = FALSE)))
   expect_true(file.exists(out))
@@ -296,7 +430,7 @@ test_that("default HEVC overlay accepts literal paths and prints a replayable FF
   processx::run(ffmpeg, c("-v", "error", "-f", "lavfi", "-i", "color=s=640x360:r=10:d=1",
                           "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "mpeg4", "-c:a", "aac", src))
   sensor <- .mk_sensor(n = 3)
-  render <- function(output, composition = "overlay", ...) renderOverlayVideo(src, sensor, output,
+  render <- function(output, composition = "overlay", ...) renderOverlayVideo(sensor, output, video = src,
     video.start = sensor$datetime[1], composition = composition, metrics = "depth", overlay.fps = 2, ...)
 
   replay <- NULL
@@ -351,7 +485,7 @@ test_that("encoder failures retain both attempts and retry only within the selec
   local_mocked_bindings(av_video_info = function(...) list(
     video = list(width = 640, height = 360, framerate = 10), duration = 1),
     av_capture_graphics = function(...) NULL, .package = "av")
-  render <- function() renderOverlayVideo(src, sensor, out, video.start = sensor$datetime[1],
+  render <- function() renderOverlayVideo(sensor, out, video = src, video.start = sensor$datetime[1],
                                           codec = "h264", crf = 29, verbose = FALSE)
   err <- tryCatch(render(), error = identity)
   for (i in 1:2) {

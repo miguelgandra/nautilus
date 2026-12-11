@@ -3,7 +3,7 @@
 `renderOverlayVideo()` prepares indexed geometry and interpolated frame state once
 before drawing. Schematic motion is optional, and custom untextured geometry can be
 validated with `overlayModel()`. Video rendering requires FFmpeg on the system path
-and the R packages **av** and **processx** (>= 3.5.3). Shared 3D implementation and species
+and **processx** (>= 3.5.3). With footage, install **av** too. Shared 3D implementation and species
 data live in `utils-3d-engine.R` and `utils-3d-models.R`, respectively. Model-file
 import and browser telemetry export are outside this interface.
 
@@ -14,13 +14,26 @@ shared by both routes. Generic `"shark"`, `"cetacean"` and `"fish"` names have b
 retired without aliases. See [the species guide](model-library.md).
 
 ```r
-renderOverlayVideo(video, tag, "/path/to/whale-shark.mp4",
+renderOverlayVideo(tag, "/path/to/whale-shark.mp4", video = video,
   video.start = camera_start, start = clip_start, end = clip_end,
   orientation.model = overlaySpeciesModel("whale_shark"),
   animate = TRUE, overlay.fps = 20)
 ```
 
-## Render a short interval
+## Preview motion without footage
+
+Use a single processed deployment with orientation and paired tail-beat estimates.
+The model fills the dashboard and the silent video defaults to 30 fps with motion
+enabled. Use `canvas.size = c(1920, 1080)` for a larger frame.
+
+```r
+tag <- processed[["deployment_id"]]
+t0 <- min(tag$datetime)
+renderOverlayVideo(tag, "motion.mp4", start = t0, end = t0 + 15,
+  dashboard = "focus", metrics = "orientation", animate = TRUE)
+```
+
+## Render a short interval with footage
 
 Load the development package in a fresh R session and supply your own footage,
 processed deployment and timing metadata.
@@ -38,14 +51,14 @@ clip_end <- clip_start + 15
 
 # Prepared geometry and interpolated orientation, with motion still disabled.
 renderOverlayVideo(
-  video, tag, "/path/to/rigid.mp4",
+  tag, "/path/to/rigid.mp4", video = video,
   video.start = video_start, start = clip_start, end = clip_end,
   orientation.model = "blue_shark", overlay.fps = 30, codec = "h264"
 )
 
 # The same preparation with estimated-frequency schematic motion.
 renderOverlayVideo(
-  video, tag, "/path/to/animated.mp4",
+  tag, "/path/to/animated.mp4", video = video,
   video.start = video_start, start = clip_start, end = clip_end,
   orientation.model = "blue_shark",
   motion = overlayMotionControl(method = "peaks"),
