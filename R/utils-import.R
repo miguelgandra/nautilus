@@ -1142,14 +1142,13 @@ read_little_leonardo <- function(folder,
 #'   transition-encoded wet/dry). `archive_file` rides along for the aligner.
 #' @keywords internal
 #' @noRd
-read_wc <- function(locations_file, archive_file) {
+read_wc <- function(locations_file, archive_file, positions = .readPositionsAncillary(locations_file)) {
   # tag the record by assignment, not `c(list(kind = ...), rec)`: prepending via c() silently drops the
   # record's attributes (and class), so a reader that ever attaches one would lose it here without a word.
   tag_kind <- function(rec, kind) { if (is.null(rec)) return(NULL); rec$kind <- kind; rec }
 
   out <- list()
-  pos <- .readPositionsAncillary(locations_file)
-  if (!is.null(pos)) out$positions <- tag_kind(pos, "positions")
+  if (!is.null(positions)) out$positions <- tag_kind(positions, "positions")
   dry <- .readDryAncillary(archive_file)
   if (!is.null(dry)) out$dry <- tag_kind(dry, "events")
   for (nm in names(out)) .validateAncillary(out[[nm]], nm)
@@ -1235,7 +1234,8 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
     temperature_discarded = list(title = "Temperature discarded: electronics sensor only", order = 6L),
     temperature_override = list(title = "Temperature override: electronics sensor used", order = 7L),
     device_clock = list(title = "Device clock mismatch", order = 8L),
-    unread_channels = list(title = "Unread channels", order = 9L)
+    unread_channels = list(title = "Unread channels", order = 9L),
+    wc_import = list(title = "Wildlife Computers import", order = 10L)
   )
 }
 
@@ -1288,6 +1288,7 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
       paste0("[logging] ", logging, " vs [device] ", device, hint)
     },
     unread_channels = as.character(d$columns %||% "Unspecified columns"),
+    wc_import = as.character(d$reason),
     ""
   )
 }
@@ -1821,9 +1822,9 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
 #' recognised, in which case the caller reports only the fix count.
 #' @keywords internal
 #' @noRd
-.wcModel <- function(wc_dir) {
+.wcModel <- function(wc_dir, files = NULL) {
   if (is.null(wc_dir) || is.na(wc_dir) || !dir.exists(wc_dir)) return(NULL)
-  f <- list.files(wc_dir, pattern = "Summary\\.csv$", full.names = TRUE, ignore.case = TRUE)
+  f <- files %||% list.files(wc_dir, pattern = "Summary\\.csv$", full.names = TRUE, ignore.case = TRUE)
   if (!length(f)) return(NULL)
   s <- tryCatch(data.table::fread(f[1], nrows = 1, showProgress = FALSE), error = function(e) NULL)
   if (is.null(s) || !nrow(s)) return(NULL)
@@ -1912,27 +1913,10 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
 #' @noRd
 .readPositionsAncillary <- function(locations_file) {
   if (is.null(locations_file) || is.na(locations_file) || !file.exists(locations_file)) return(NULL)
-  hdr <- tryCatch(names(data.table::fread(locations_file, nrows = 0, showProgress = FALSE)), error = function(e) NULL)
-  if (is.null(hdr) || !all(c("Date", "Latitude", "Longitude") %in% hdr)) return(NULL)
-  sel <- intersect(c("Date", "Type", "Latitude", "Longitude", "Quality"), hdr)
-  d <- tryCatch(data.table::fread(locations_file, select = sel, showProgress = FALSE), error = function(e) NULL)
-  if (is.null(d) || nrow(d) == 0) return(NULL)
-  dt <- as.POSIXct(d$Date, format = "%H:%M:%OS %d-%b-%Y", tz = "UTC")   # WC Locations timestamps are UTC
-  out <- data.frame(datetime = dt,
-                    type    = if ("Type" %in% names(d)) as.character(d$Type) else NA_character_,
-                    lon     = as.numeric(d$Longitude), lat = as.numeric(d$Latitude),
-                    quality = if ("Quality" %in% names(d)) as.character(d$Quality) else NA_character_,
-                    stringsAsFactors = FALSE)
-  out <- out[!is.na(out$datetime), , drop = FALSE]
-  out <- out[!duplicated(out$datetime), , drop = FALSE]
-  out <- out[order(out$datetime), , drop = FALSE]
-  # Drop "User" rows: these are the deploy/pop-up coordinates (already held in meta$deployment), not
-  # tracking fixes. The depth-drift correction ignores them (.gatherSurfaceEvidence uses FastGPS/Argos
-  # only), and counting them inflates and mislabels the location record - a deploy-only tag would import
-  # as a 2-fix "track". Genuine fix types (FastGPS, Argos, ...) are kept.
-  out <- out[is.na(out$type) | out$type != "User", , drop = FALSE]
-  if (!nrow(out)) return(NULL)
-  list(source = "Wildlife Computers Locations", data = out)
+  d <- .wcReadFixFile(locations_file, fast = FALSE)$positions
+  if (is.null(d) || !nrow(d)) return(NULL)
+  list(source = "Wildlife Computers Locations",
+       data = as.data.frame(d)[, c("datetime", "type", "lon", "lat", "quality")])
 }
 
 #' Read the low-rate depth trace from a Wildlife Computers archive (`...-Archive.csv`).
@@ -2072,8 +2056,19 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   # apply the shift to every WC-clock stream (constant offset preserves the dry transition structure)
   shift <- est$lag
   n_fix <- 0L
-  if (!is.null(positions_anc)) { positions_anc$data$datetime <- positions_anc$data$datetime + shift
-                                 n_fix <- nrow(positions_anc$data) }
+  if (!is.null(positions_anc)) {
+    pos <- positions_anc$data
+    legacy <- if (is.null(pos$clock_basis)) rep(TRUE, nrow(pos)) else pos$clock_basis == "legacy_wc"
+    captured <- if (is.null(pos$capture_datetime)) rep(FALSE, nrow(pos)) else !is.na(pos$capture_datetime)
+    pos$datetime[legacy] <- pos$datetime[legacy] + shift
+    # Fit the capture time on the same clock as the archive. The corrected WC
+    # solution time stays untouched, even when the display/analysis time changes.
+    pos$datetime[captured] <- pos$capture_datetime[captured] + shift
+    if (!is.null(pos$clock_basis)) pos$clock_basis[legacy | captured] <- "primary"
+    if (!is.null(pos$timing_eligible)) pos$timing_eligible[captured] <- TRUE
+    n_fix <- sum(legacy | captured)
+    positions_anc$data <- pos[order(pos$datetime), , drop = FALSE]
+  }
   if (!is.null(dry_anc))       dry_anc$data$datetime <- dry_anc$data$datetime + shift
   info$n_fixes_shifted <- n_fix
   list(positions_anc = positions_anc, dry_anc = dry_anc, info = info)

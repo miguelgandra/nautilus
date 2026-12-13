@@ -17,6 +17,15 @@
   `verbose = "detailed"` to replay the printed
   command against the retained dashboard files.
 
+## Wildlife Computers locations
+
+* `importTagData()` selects one WC folder per deployment, reports competing runs,
+  and reads solved FastGPS and paired Locations exports from the selected folder.
+  Fastloc residual, clock error, and satellite counts are retained when available.
+* `filterLocations()` adds opt-in Fastloc residual and clock-error thresholds.
+  Saved batches retain deployments without fixes. Track reconstruction now uses
+  the Fastloc radius for FastGPS fixes with numeric satellite counts.
+
 ## Cohort distributions
 
 * `plotDistributions()` gives each contributing deployment equal weight by

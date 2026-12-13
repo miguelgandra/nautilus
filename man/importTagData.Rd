@@ -38,7 +38,8 @@ files (default \code{"CMD"}). Change it to match your own folder layout.}
 identify each deployment from its own files. See Details.}
 
 \item{wc.subdirectory}{Subdirectory holding paired Wildlife Computers data, or \code{NULL} (default) to
-locate it automatically. Set it only where automatic detection selects the wrong folder.}
+inspect immediate subdirectories. Only files directly within the selected folder are read.
+Set this argument to select a specific folder, including a nested path.}
 
 \item{timezone}{Source zone for unqualified logger clock strings (default \code{"UTC"}), as an Olson name
 or a fixed UTC offset such as \code{"+01:00"}. Explicit offsets in timestamp text take precedence.
@@ -306,12 +307,20 @@ provenance; they never trigger a silent time shift.
 \subsection{Paired Wildlife Computers tags}{
 
 Where a deployment also carries a Wildlife Computers tag (MiniPAT, MK10, SPOT), its position records
-and wet/dry events are read and attached to the deployment metadata as ancillary streams. Video
-coverage is not read here; see \code{\link[=getVideoMetadata]{getVideoMetadata()}}.
+and wet/dry events are read and attached to the deployment metadata as ancillary streams. The
+importer selects a single WC folder and the latest verifiable usable run. It prefers solved
+FastGPS coordinates and quality metrics, pairing Locations timestamps within that run and retaining
+other fixes such as Argos. Locations can provide fixes when FastGPS solutions are unavailable.
+All WC streams, including archived depth and wet/dry, come from the selected folder. Run-specific
+WC timestamps and comparable run numbers support ordering. File modification times are ignored.
+Competing or unresolved exports are reported and recorded in \code{meta$ancillary$wc_import}.
+For video coverage, see \code{\link[=getVideoMetadata]{getVideoMetadata()}}.
 
 The two tags keep independent clocks, so \code{alignment} controls whether they are aligned before the
-records are combined. The alignment metadata are retained, so the offset applied, or the decision not
-to align, remains traceable. Pass \code{alignmentControl(method = "none")} to retain the original clocks.
+records are combined. FastGPS capture and solution timestamps are retained separately. When an archive
+lag is available it is applied to the capture time, while the WC solution time is preserved.
+An unaligned FastGPS fix whose solution time is missing or whose absolute time error exceeds 10 seconds
+is retained for review and excluded as an anchor. The alignment decision is stored in metadata. Pass \code{alignmentControl(method = "none")} to retain the original clocks.
 }
 
 \subsection{Output and large datasets}{

@@ -1033,7 +1033,11 @@
   # position fixes: surface-implying types (Fastloc-GPS / Argos / pop-up all require a dry antenna)
   if ("gps" %in% control$surface.evidence && !is.null(positions) && nrow(positions) > 0 &&
       all(c("datetime", "type") %in% names(positions)) && n > 0) {
-    surf <- positions[positions$type %in% c("FastGPS", "Argos"), , drop = FALSE]
+    t_fix <- as.numeric(positions$datetime)
+    span <- range(tn, na.rm = TRUE)
+    eligible <- positions$timing_eligible %||% rep(TRUE, nrow(positions))
+    use_fix <- eligible & t_fix >= span[1L] & t_fix <= span[2L] & positions$type %in% c("FastGPS", "Argos")
+    surf <- positions[which(use_fix), , drop = FALSE]
     half <- control$min.dry.duration / 2
     for (k in seq_len(nrow(surf))) {
       ft  <- as.numeric(surf$datetime[k])

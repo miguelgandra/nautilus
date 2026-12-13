@@ -34,7 +34,7 @@
     rows[[k]] <- data.frame(
       id = id, datetime = holdable$time[k], quality = q, error_m = err_m, gap_h = gap_h,
       interpolated = any(other_t < h_t) && any(other_t > h_t),
-      fix_radius_m = .anchorRadius(q, control$anchor.error.radii),
+      fix_radius_m = .anchorRadius(q, control$anchor.error.radii, type = holdable$type[k]),
       n_anchors_used = nrow(pos_anchors) - 1L,
       speed_method = control$speed.method, vpc_method = control$vpc.method, stringsAsFactors = FALSE)
   }
@@ -241,7 +241,8 @@
   col_popup  <- "#E8A33D"    # pop-up anchor
   # --- 4. FastGPS chronological ramp: same teal identity, lightness carrying time (first light -> last dark)
   fast_ramp  <- grDevices::colorRampPalette(c("#BFE8E4", "#0E5C57"))
-  col_rm     <- c(satellite = "#C9A227", distance = "#C25B56", speed = "#B23A3A")
+  col_rm     <- c(satellite = "#C9A227", distance = "#C25B56", speed = "#B23A3A",
+                  residual = "#9A3412", time_error = "#9D174D")
 
   kept <- !removed
   popup <- p$popup
@@ -293,14 +294,14 @@
   .pts <- function(sel, ...) if (any(sel)) graphics::points(pos$lon[sel], pos$lat[sel], ...)
   # FastGPS: one colour per fix, ramped over the deployment's own time span, so the eye reads the
   # chronology directly. `pos` is already time-sorted, so rank over the KEPT subset is the time order.
-  sel_fast <- kept & pos$type == "FastGPS"
+  sel_fast <- kept & pos$type %in% "FastGPS"
   if (any(sel_fast)) {
     nf <- sum(sel_fast)
     graphics::points(pos$lon[sel_fast], pos$lat[sel_fast], pch = 21,
                      bg = fast_ramp(max(nf, 2L))[seq_len(nf)], col = "white", lwd = 0.4, cex = 1.2)
   }
-  .pts(kept & pos$type == "Argos",   pch = 22, bg = col_argos, col = "white", lwd = 0.4, cex = 1.2)
-  .pts(kept & pos$type == "User",    pch = 24, bg = col_user,  col = "white", lwd = 0.4, cex = 1.3)
+  .pts(kept & pos$type %in% "Argos",   pch = 22, bg = col_argos, col = "white", lwd = 0.4, cex = 1.2)
+  .pts(kept & pos$type %in% "User",    pch = 24, bg = col_user,  col = "white", lwd = 0.4, cex = 1.3)
 
   # removed fixes, coloured by the check that removed them
   for (rr in names(col_rm)) .pts(removed & reason == rr, pch = 4, col = col_rm[[rr]], lwd = 2, cex = 1.3)
@@ -314,11 +315,13 @@
   add <- function(l, pc, co, bg = NA) { lab[[length(lab) + 1L]] <<- l; pch[[length(pch) + 1L]] <<- pc; pcol[[length(pcol) + 1L]] <<- co; pbg[[length(pbg) + 1L]] <<- bg }
   # the FastGPS swatch takes the ramp's mid tone; the strip below the legend carries the time meaning
   if (any(sel_fast)) add(sprintf("FastGPS (%d)", sum(sel_fast)), 21, "white", fast_ramp(3)[2])
-  if (any(kept & pos$type == "Argos"))   add(sprintf("Argos (%d)",   sum(kept & pos$type == "Argos")),   22, "white", col_argos)
-  if (any(kept & pos$type == "User"))    add(sprintf("User (%d)",    sum(kept & pos$type == "User")),    24, "white", col_user)
+  if (any(kept & pos$type %in% "Argos"))   add(sprintf("Argos (%d)",   sum(kept & pos$type %in% "Argos")),   22, "white", col_argos)
+  if (any(kept & pos$type %in% "User"))    add(sprintf("User (%d)",    sum(kept & pos$type %in% "User")),    24, "white", col_user)
   if (p$counts$speed > 0)     add(sprintf("removed: speed (%d)",     p$counts$speed),     4, col_rm[["speed"]])
   if (p$counts$distance > 0)  add(sprintf("removed: distance (%d)",  p$counts$distance),  4, col_rm[["distance"]])
   if (p$counts$satellite > 0) add(sprintf("removed: satellites (%d)", p$counts$satellite), 4, col_rm[["satellite"]])
+  if ((p$counts$residual %||% 0) > 0) add(sprintf("removed: residual (%d)", p$counts$residual), 4, col_rm[["residual"]])
+  if ((p$counts$time_error %||% 0) > 0) add(sprintf("removed: time error (%d)", p$counts$time_error), 4, col_rm[["time_error"]])
   if (!is.null(deploy)) add("deployment", 23, "white", col_deploy)
   if (!is.null(popup))  add("pop-up", 23, "white", col_popup)
   # place the legend just outside the plot's right edge (device coords), so it never clips or overlaps data
@@ -500,7 +503,7 @@
         if (tspan <= 0) next
         gain <- 1.0
         if (control$vpc.method == "error_weighted") {
-          r_gps <- .anchorRadius(anchors$quality[a + 1L], control$anchor.error.radii)
+          r_gps <- .anchorRadius(anchors$quality[a + 1L], control$anchor.error.radii, type = anchors$type[a + 1L])
           r_dr  <- .driftError(tspan, control)                # reckoning error over the segment (m)
           gain  <- (r_dr^2) / (r_dr^2 + r_gps^2)              # 1D Kalman-style trust in the fix
         }
@@ -611,13 +614,13 @@
 #' @noRd
 .positionAnchors <- function(dt, meta, datetime.col, deploy_lat, deploy_lon) {
   anchors <- data.table::data.table(idx = 1L, time = dt[[datetime.col]][1], lat = deploy_lat,
-                                    lon = deploy_lon, quality = "Deploy")
+                                    lon = deploy_lon, quality = "Deploy", type = "Deploy")
   if (!is.null(meta$deployment$popup_lat) && !is.null(meta$deployment$popup_lon) &&
       !is.na(meta$deployment$popup_lat) && !is.na(meta$deployment$popup_lon)) {
     pi_ <- which.min(abs(as.numeric(difftime(dt[[datetime.col]], meta$deployment$popup_datetime, units = "secs"))))
     if (length(pi_))
       anchors <- rbind(anchors, data.table::data.table(idx = pi_, time = dt[[datetime.col]][pi_],
-        lat = meta$deployment$popup_lat, lon = meta$deployment$popup_lon, quality = "Popup"))
+        lat = meta$deployment$popup_lat, lon = meta$deployment$popup_lon, quality = "Popup", type = "Popup"))
   }
   if (all(c("lat", "lon") %in% names(dt))) {
     pt <- if ("position_type" %in% names(dt)) as.character(dt$position_type) else rep(NA_character_, nrow(dt))
@@ -625,7 +628,7 @@
     if (length(fix))
       anchors <- rbind(anchors, data.table::data.table(idx = fix, time = dt[[datetime.col]][fix],
         lat = dt$lat[fix], lon = dt$lon[fix],
-        quality = if ("quality" %in% names(dt)) as.character(dt$quality[fix]) else "Unknown"))
+        quality = if ("quality" %in% names(dt)) as.character(dt$quality[fix]) else "Unknown", type = pt[fix]))
   }
   anchors <- unique(anchors, by = "idx"); data.table::setorder(anchors, idx)
   anchors
@@ -688,12 +691,12 @@
        meta = list(source = "auto", a = co[[1]], b = co[[2]], r2 = r2, n_seg = length(vseg)))
 }
 
-#' Expected position error radius (m) for an anchor of the given `quality`, from control$anchor.error.radii;
+#' Expected position error radius (m) by FastGPS type or Argos quality class;
 #' unknown labels fall back to a coarse 1500 m (roughly an Argos class-1 fix).
 #' @keywords internal
 #' @noRd
-.anchorRadius <- function(quality, radii, default = 1500) {
-  q <- as.character(quality)
+.anchorRadius <- function(quality, radii, default = 1500, type = NULL) {
+  q <- if (identical(type, "FastGPS")) "FastGPS" else as.character(quality)
   if (length(q) == 1L && !is.na(q) && q %in% names(radii)) radii[[q]] else default
 }
 
@@ -814,7 +817,8 @@
   if (nrow(anchors) >= 2L) for (a in seq_len(nrow(anchors) - 1L)) {
     si <- idx[a]; ei <- idx[a + 1L]; if (ei < si) next
     seg <- si:ei
-    r_a <- .anchorRadius(anchors$quality[a], radii); r_b <- .anchorRadius(anchors$quality[a + 1L], radii)
+    r_a <- .anchorRadius(anchors$quality[a], radii, type = anchors$type[a])
+    r_b <- .anchorRadius(anchors$quality[a + 1L], radii, type = anchors$type[a + 1L])
     e_fwd <- sqrt(r_a^2 + .driftError(ts[seg] - ts[si], control)^2)   # reckon from the previous fix
     e_bwd <- sqrt(r_b^2 + .driftError(ts[ei] - ts[seg], control)^2)   # reckon back from the next fix
     sig <- sqrt(1 / (1 / e_fwd^2 + 1 / e_bwd^2))                      # inverse-variance combination
@@ -823,7 +827,7 @@
   # head before the first anchor (defensive; current callers always anchor idx 1): grow backward from it
   if (idx[1L] > 1L) {
     seg <- 1L:idx[1L]
-    r_first <- .anchorRadius(anchors$quality[1L], radii)
+    r_first <- .anchorRadius(anchors$quality[1L], radii, type = anchors$type[1L])
     err[seg] <- pmin(err[seg], sqrt(r_first^2 + .driftError(ts[idx[1L]] - ts[seg], control)^2), na.rm = TRUE)
   }
   # tail after the last anchor (and the whole vpc = "none" case): grow FORWARD from the smoothed uncertainty
@@ -832,7 +836,7 @@
   last <- idx[length(idx)]
   if (last <= n) {
     seg <- last:n
-    seed <- if (is.finite(err[last])) err[last] else .anchorRadius(anchors$quality[length(idx)], radii)
+    seed <- if (is.finite(err[last])) err[last] else .anchorRadius(anchors$quality[length(idx)], radii, type = anchors$type[length(idx)])
     err[seg] <- pmin(err[seg], sqrt(seed^2 + .driftError(ts[seg] - ts[last], control)^2), na.rm = TRUE)
   }
   err

@@ -34,6 +34,10 @@
 #' @param min.satellites Minimum satellite count required for a \code{"FastGPS"} fix. Must be a
 #'   positive integer; \code{NULL} (default) disables this check. Missing or non-numeric counts are
 #'   retained, and other position types are not assessed by satellite count.
+#' @param max.residual Optional exclusive upper limit on the WC FastGPS residual. Fixes at or
+#'   above the limit are removed. A missing residual is reported and the fix is retained by this check.
+#' @param max.time.error.s Optional upper limit on the absolute WC FastGPS time error, in seconds.
+#'   A missing time error is reported and the fix is retained by this check.
 #' @param control A [filterLocationsControl()] object or a named list of its arguments specifying
 #'   minimum fix separation, the iteration limit and an optional direction-reversal test.
 #'   \code{NULL} (default) uses the constructor defaults.
@@ -58,9 +62,8 @@
 #'   Ignored for other backgrounds and pre-fetched rasters.
 #' @param return.data Logical; whether to return datasets in memory (default \code{TRUE}). With
 #'   \code{FALSE}, written \code{.rds} paths are returned invisibly, requiring \code{output.dir}.
-#' @param output.dir An existing directory in which datasets with a non-empty position record are
-#'   saved as individual \code{<id>.rds} files. Supplying a directory triggers saving, including when
-#'   no fixes were removed. Deployments without positions are not written. Default \code{NULL}.
+#' @param output.dir An existing directory in which datasets are saved as individual \code{<id>.rds}
+#'   files, including deployments without position fixes. Default \code{NULL}.
 #' @param output.suffix Optional string appended to saved deployment identifiers before \code{.rds},
 #'   to label a processing run or avoid overwriting earlier files. Default \code{NULL}.
 #' @param compress Compression used when saving \code{.rds} files: \code{TRUE} (default, gzip),
@@ -90,6 +93,8 @@
 #' \enumerate{
 #'   \item Satellite count: remove \code{"FastGPS"} fixes with a known count below
 #'     \code{min.satellites}.
+#'   \item Residual and clock error: apply \code{max.residual} and \code{max.time.error.s}
+#'     to Fastloc fixes with the requested diagnostic available.
 #'   \item Distance: remove eligible fixes farther than \code{max.distance.km} from the reference
 #'     deployment location. If that location is unavailable, a warning is issued and the distance
 #'     check is skipped for that deployment; other checks continue.
@@ -115,19 +120,13 @@
 #'
 #' ## Outputs and provenance
 #'
-#' There is no report-only mode: enabled checks immediately update returned or saved position records.
-#' Preserve the original inputs if removed coordinates must remain available for subsequent review.
-#' Supplied deployment metadata controls the reference location but does not replace stored deployment
-#' coordinates.
+#' Enabled checks update the returned or saved position record. Removed fixes and their first
+#' rejection reason are retained in `meta$ancillary$positions$rejected`. Supplied deployment
+#' metadata controls the distance reference without replacing stored deployment coordinates.
+#' The processing history records the enabled thresholds and total removed.
 #'
-#' Each deployment with positions receives a processing-history entry recording the three main
-#' thresholds and the number of removed fixes. Disabled thresholds are recorded as missing values.
-#' The full control object and removed coordinates are not stored in that entry. Use
-#' [processingHistory()] to inspect it; no deployment-exclusion log is written.
-#'
-#' Deployments without positions pass through unchanged in memory but are omitted from saved outputs
-#' and the returned file-path vector. With all threshold checks disabled, a warning is issued and
-#' position records are retained.
+#' Deployments without positions pass through, including when saving to disk. With all threshold
+#' checks disabled, a warning is issued and position records are retained.
 #'
 #' ## Diagnostics and dependencies
 #'
@@ -143,8 +142,7 @@
 #'
 #' @return With \code{return.data = TRUE}, a named list of deployment datasets, with filtered
 #'   ancillary position records where available and unchanged sensor time series. With
-#'   \code{return.data = FALSE}, a character vector of written \code{.rds} paths, returned invisibly.
-#'   Deployments without a position record are retained only in the in-memory result. Diagnostic
+#'   \code{return.data = FALSE}, a character vector of written \code{.rds} paths, returned invisibly. Diagnostic
 #'   graphics and saved files are optional side effects.
 #'
 #' @references
@@ -197,7 +195,9 @@ filterLocations <- function(data,
                             output.dir = NULL,
                             output.suffix = NULL,
                             compress = TRUE,
-                            verbose = "detailed") {
+                            verbose = "detailed",
+                            max.residual = NULL,
+                            max.time.error.s = NULL) {
 
 
   ##############################################################################
@@ -223,6 +223,8 @@ filterLocations <- function(data,
   .assert_number(max.speed.kmh, "max.speed.kmh", min = 0, null_ok = TRUE)
   .assert_number(max.distance.km, "max.distance.km", min = 0, null_ok = TRUE)
   .assert_count(min.satellites, "min.satellites", min = 1L, null_ok = TRUE)
+  .assert_number(max.residual, "max.residual", min = 0, null_ok = TRUE)
+  .assert_number(max.time.error.s, "max.time.error.s", min = 0, null_ok = TRUE)
   .assert_writable_file(plot.file, "plot.file", ext = "pdf")   # fail-fast: parent dir must exist
   # diagnostic-map background canvas: "land"/"none"/"satellite"(+ a pre-fetched raster) are live
   basemap.control <- .as_control(basemap.control, basemapControl, "nautilus_basemap", "basemap.control")
@@ -250,6 +252,8 @@ filterLocations <- function(data,
   do_sat   <- !is.null(min.satellites)
   do_dist  <- !is.null(max.distance.km)
   do_speed <- !is.null(max.speed.kmh)
+  do_residual <- !is.null(max.residual)
+  do_time_error <- !is.null(max.time.error.s)
 
   # the speed and distance checks compute great-circle geometry
   if ((do_speed || do_dist) && !requireNamespace("geosphere", quietly = TRUE)) {
@@ -275,6 +279,8 @@ filterLocations <- function(data,
   # thresholds listed ONCE here, in the order the checks are applied, so the per-deployment blocks below
   # need only report counts (the numbers stay available without being repeated 52 times)
   criteria <- c(if (do_sat)   sprintf("Minimum satellites: %d", min.satellites),
+                if (do_residual) sprintf("Fastloc residual must be below: %g", max.residual),
+                if (do_time_error) sprintf("Maximum Fastloc time error: %g s", max.time.error.s),
                 if (do_dist)  sprintf("Maximum distance: %g km from deployment", max.distance.km),
                 if (do_speed) sprintf("Maximum speed: %g km/h", max.speed.kmh))
   hdr_bullets <- sprintf("Input: %d dataset%s", r$n, if (r$n != 1) "s" else "")
@@ -305,6 +311,8 @@ filterLocations <- function(data,
   n_skipped <- 0L; n_screened <- 0L; total_fixes <- 0L
   # per-criterion tallies for the SUMMARY breakdown (why fixes were discarded, not just how many)
   total_sat <- 0L; total_dist <- 0L; total_speed <- 0L
+  total_residual <- total_time_error <- 0L
+  missing_qc <- character()
 
   for (i in seq_len(r$n)) {
 
@@ -324,6 +332,8 @@ filterLocations <- function(data,
       n_skipped <- n_skipped + 1L
       .log_gap(lvl)
       if (make_plots) payloads[[i]] <- NULL
+      saved[i] <- list(.saveOutput(x, id, output.dir = output.dir, output.suffix = output.suffix,
+                                   compress = compress))
       if (return.data) { results[[i]] <- x }
       next
     }
@@ -344,14 +354,32 @@ filterLocations <- function(data,
     reason <- rep(NA_character_, n_fix)               # NA while retained; set to the removing check
     removed <- rep(FALSE, n_fix)
 
-    counts <- list(satellite = 0L, distance = 0L, speed = 0L)
+    counts <- list(satellite = 0L, residual = 0L, time_error = 0L, distance = 0L, speed = 0L)
 
     # ---- 1. satellite count (Fastloc-GPS only) ------------------------------------------------
     if (do_sat) {
-      sat <- .asNumericSafe(pos$quality)                     # WC Fastloc Quality = satellite count
+      sat <- pos$satellites_used %||% .asNumericSafe(pos$quality)
       hit <- which(!removed & removable & pos$type == "FastGPS" & !is.na(sat) & sat < min.satellites)
       if (length(hit)) { removed[hit] <- TRUE; reason[hit] <- "satellite"; counts$satellite <- length(hit) }
     }
+
+    fast <- removable & pos$type %in% "FastGPS"
+    unknown <- character()
+    if (do_residual) {
+      residual <- pos$residual %||% rep(NA_real_, n_fix)
+      hit <- which(!removed & fast & is.finite(residual) & residual >= max.residual)
+      removed[hit] <- TRUE; reason[hit] <- "residual"; counts$residual <- length(hit)
+      n_missing <- sum(fast & !is.finite(residual))
+      if (n_missing) unknown <- c(unknown, sprintf("residual missing for %d", n_missing))
+    }
+    if (do_time_error) {
+      error <- pos$time_error_s %||% rep(NA_real_, n_fix)
+      hit <- which(!removed & fast & is.finite(error) & abs(error) > max.time.error.s)
+      removed[hit] <- TRUE; reason[hit] <- "time_error"; counts$time_error <- length(hit)
+      n_missing <- sum(fast & !is.finite(error))
+      if (n_missing) unknown <- c(unknown, sprintf("time error missing for %d", n_missing))
+    }
+    if (length(unknown)) missing_qc <- c(missing_qc, sprintf("%s (%s)", id, paste(unknown, collapse = ", ")))
 
     # ---- 2. distance from deployment (gross-error bound) --------------------------------------
     if (do_dist) {
@@ -386,6 +414,8 @@ filterLocations <- function(data,
     .log_detail(lvl, "fixes: ", n_fix, " (FastGPS ", sum(pos$type == "FastGPS"), " ", bt,
                 " Argos ", sum(pos$type == "Argos"), " ", bt, " User ", sum(pos$type == "User"), ")")
     if (do_sat)   .log_detail(lvl, "satellites: ", counts$satellite, " removed")
+    if (do_residual)   .log_detail(lvl, "residual: ", counts$residual, " removed")
+    if (do_time_error) .log_detail(lvl, "time error: ", counts$time_error, " removed")
     if (do_dist)  .log_detail(lvl, "distance: ",  counts$distance,  " removed")
     if (do_speed) .log_detail(lvl, "speed: ",     counts$speed,     " removed")
 
@@ -405,12 +435,18 @@ filterLocations <- function(data,
     if (n_rm > 0) {
       surv <- pos[!removed, , drop = FALSE]
       surv$time_num <- NULL
-      meta$ancillary$positions$data <- surv[, c("datetime", "type", "lon", "lat", "quality"), drop = FALSE]
+      meta$ancillary$positions$data <- surv
+      rejected <- pos[removed, , drop = FALSE]
+      rejected$time_num <- NULL
+      rejected$reason <- reason[removed]
+      meta$ancillary$positions$rejected <- as.data.frame(data.table::rbindlist(
+        list(meta$ancillary$positions$rejected, rejected), use.names = TRUE, fill = TRUE))
     }
     meta <- .appendProcessing(meta, "filterLocations",
                               max_speed_kmh = if (do_speed) max.speed.kmh else NA_real_,
                               max_distance_km = if (do_dist) max.distance.km else NA_real_,
                               min_satellites = if (do_sat) min.satellites else NA_integer_,
+                              max_residual = max.residual, max_time_error_s = max.time.error.s,
                               removed = n_rm)
     x <- .restoreMeta(x, meta)
 
@@ -425,6 +461,8 @@ filterLocations <- function(data,
       .log_skip(lvl, n_rm, " of ", n_fix, " fix", if (n_fix != 1) "es", " removed")
     }
     total_sat   <- total_sat   + counts$satellite
+    total_residual <- total_residual + counts$residual
+    total_time_error <- total_time_error + counts$time_error
     total_dist  <- total_dist  + counts$distance
     total_speed <- total_speed + counts$speed
     if (!is.null(saved_to)) .log_ok(lvl, "saved ", basename(saved_to)) else .log_ok(lvl, id, " screened")
@@ -469,6 +507,8 @@ filterLocations <- function(data,
                 if (lvl >= 2L) ":" else "")
       # why they were removed, one line per ENABLED check (a disabled check has no row, not a zero row)
       if (do_sat)   .log_subdetail(lvl, sprintf("Satellites (< %d): %d", min.satellites, total_sat))
+      if (do_residual)   .log_subdetail(lvl, sprintf("Residual (>= %g): %d", max.residual, total_residual))
+      if (do_time_error) .log_subdetail(lvl, sprintf("Absolute time error (> %g s): %d", max.time.error.s, total_time_error))
       if (do_dist)  .log_subdetail(lvl, sprintf("Distance (> %g km): %d", max.distance.km, total_dist))
       if (do_speed) .log_subdetail(lvl, sprintf("Speed (> %g km/h): %d", max.speed.kmh, total_speed))
     } else if (n_screened) {
@@ -481,5 +521,7 @@ filterLocations <- function(data,
     .log_runtime(lvl, start.time)
   }
 
+  if (length(missing_qc))
+    cli::cli_warn("Fastloc QC could not check missing values: {paste(missing_qc, collapse = '; ')}.")
   .collectOutput(results, saved, return.data, r$ids)
 }

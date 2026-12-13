@@ -28,7 +28,8 @@
 #' @param format Format of the raw tag data: `"cats"` (default), `"little_leonardo"`, or `"auto"` to
 #'   identify each deployment from its own files. See Details.
 #' @param wc.subdirectory Subdirectory holding paired Wildlife Computers data, or `NULL` (default) to
-#'   locate it automatically. Set it only where automatic detection selects the wrong folder.
+#'   inspect immediate subdirectories. Only files directly within the selected folder are read.
+#'   Set this argument to select a specific folder, including a nested path.
 #' @param timezone Source zone for unqualified logger clock strings (default `"UTC"`), as an Olson name
 #'   or a fixed UTC offset such as `"+01:00"`. Explicit offsets in timestamp text take precedence.
 #'   For POSIXct recording starts, this selects display only and preserves their instants. Fixed-offset
@@ -242,12 +243,20 @@
 #' ## Paired Wildlife Computers tags
 #'
 #' Where a deployment also carries a Wildlife Computers tag (MiniPAT, MK10, SPOT), its position records
-#' and wet/dry events are read and attached to the deployment metadata as ancillary streams. Video
-#' coverage is not read here; see [getVideoMetadata()].
+#' and wet/dry events are read and attached to the deployment metadata as ancillary streams. The
+#' importer selects a single WC folder and the latest verifiable usable run. It prefers solved
+#' FastGPS coordinates and quality metrics, pairing Locations timestamps within that run and retaining
+#' other fixes such as Argos. Locations can provide fixes when FastGPS solutions are unavailable.
+#' All WC streams, including archived depth and wet/dry, come from the selected folder. Run-specific
+#' WC timestamps and comparable run numbers support ordering. File modification times are ignored.
+#' Competing or unresolved exports are reported and recorded in `meta$ancillary$wc_import`.
+#' For video coverage, see [getVideoMetadata()].
 #'
 #' The two tags keep independent clocks, so `alignment` controls whether they are aligned before the
-#' records are combined. The alignment metadata are retained, so the offset applied, or the decision not
-#' to align, remains traceable. Pass `alignmentControl(method = "none")` to retain the original clocks.
+#' records are combined. FastGPS capture and solution timestamps are retained separately. When an archive
+#' lag is available it is applied to the capture time, while the WC solution time is preserved.
+#' An unaligned FastGPS fix whose solution time is missing or whose absolute time error exceeds 10 seconds
+#' is retained for review and excluded as an anchor. The alignment decision is stored in metadata. Pass `alignmentControl(method = "none")` to retain the original clocks.
 #'
 #' ## Output and large datasets
 #'
@@ -656,39 +665,6 @@ importTagData <- function(data.folders,
              "i" = "For CATS/CEiiA, each folder needs a {.field {sensor.subdirectory}} subdirectory holding sensor {.file .csv} files."))
   }
 
-  # identify Wildlife Computers tag folders or use the specified wc.subdirectory parameter
-  if (is.null(wc.subdirectory)) {
-    # list and filter subdirectories for each main directory in data.folders
-    wc_folders <- lapply(data.folders, function(main_dir) {
-      # list immediate subdirectories
-      subdirs <- list.dirs(main_dir, full.names = TRUE, recursive = FALSE)
-      # a deployment folder need not have ANY subdirectory (e.g. a Little Leonardo export sits directly
-      # in it), and sapply() over an empty vector returns list() - which would abort the subscript below.
-      if (!length(subdirs)) return(character(0))
-      # filter subdirectories containing a 'Locations' file
-      subdirs[vapply(subdirs, function(subdir) any(grepl("Locations.csv", list.files(subdir))), logical(1))]
-    })
-  } else {
-    # build full paths for the specified wc.subdirectory
-    wc_folders <- lapply(data.folders, function(main_dir) file.path(main_dir, wc.subdirectory))
-  }
-
-  # locate locations files within the Wildlife Computers folders (e.g., "Locations.csv")
-  wc_files <- sapply(wc_folders, function(x) {
-    files <- list.files(x, full.names = TRUE, pattern = "Locations\\.csv$")
-    if (length(files) > 0) files[1] else NA
-  })
-  names(wc_files) <- basename(data.folders)
-
-  # locate the archival files too (e.g. "out-Archive.csv"): they carry the wet/dry ('Dry') signal used
-  # as independent surface evidence for the depth drift correction (read into meta$ancillary$dry below)
-  archive_files <- sapply(wc_folders, function(x) {
-    files <- list.files(x, full.names = TRUE, pattern = "Archive\\.csv$")
-    if (length(files) > 0) files[1] else NA
-  })
-  names(archive_files) <- basename(data.folders)
-
-
   ##############################################################################
   # Specify columns to import and respective mappings ##########################
   ##############################################################################
@@ -809,9 +785,6 @@ importTagData <- function(data.folders,
 
     # per-individual sub-header (level-2 only; groups this individual's detail lines)
     .log_h2(lvl, sprintf("%s (%d/%d)", id, i, n_animals))
-
-    # retrieve the WC locations file path for the current animal
-    locations_file <- wc_files[i]
 
     # retrieve metadata for the current animal ID from the metadata table
     animal_info <- metadata[metadata[[id.col]]==id,]
@@ -1028,23 +1001,39 @@ importTagData <- function(data.folders,
     # in meta$deployment) is kept as an independent ancillary stream at its own cadence - NOT snapped to
     # sensor rows and NOT trimmed to the recording window - so the full fix history survives downstream
     # (tracks, maps, post-deployment surface drift). Deploy/pop-up positions live in meta$deployment.
-    wc_anc <- read_wc(locations_file, archive_files[i])
-
-    # Identify the co-deployed device. The serial from the .wch filename is the only identifier present on
-    # every deployment (the Summary.csv model/PTT are often "Unknown"), so it anchors the label; the model
-    # enriches it when known. Computed unconditionally so it is stored in metadata regardless of verbosity.
-    wc_model <- wc_serial <- NULL
-    if (length(wc_anc)) {
-      wc_dir <- if (!is.na(locations_file)) dirname(locations_file) else
-                if (!is.na(archive_files[i])) dirname(archive_files[i]) else NA_character_
-      wc_model  <- .wcModel(wc_dir)
-      wc_serial <- .wcSerial(wc_dir)
+    end <- if (!is.null(pop.date.col)) animal_info[[pop.date.col]] else NA_real_
+    if (is.na(end) && !is.null(recovery.date.col)) end <- animal_info[[recovery.date.col]]
+    wc <- .resolveWCFolders(data.folders[i], wc.subdirectory, id, metadata[[id.col]],
+                            ptt = animal_info[["argos_ptt"]],
+                            start = as.numeric(animal_info[[deploy.date.col]]), end = as.numeric(end))
+    wc_anc <- list()
+    wc_model <- wc_serial <- wc_provenance <- NULL
+    if (!is.null(wc)) {
+      positions <- .wcPositions(wc)
+      wc_anc <- read_wc(NA_character_, wc$archive, positions = positions$positions)
+      wc_model <- .wcModel(wc$folder, files = wc$summary)
+      wc_serial <- wc$serial
+      notes <- c(wc$warnings, positions$notes)
+      if (length(notes))
+        add_issue("wc_import", id, details = list(reason = paste(unique(notes), collapse = "; ")))
+      run <- wc$run
+      wc_provenance <- list(folder = wc$folder, candidates = wc$candidates,
+                            run = run$stem, manifest = run$manifest, used_files = positions$files,
+                            archive = wc$archive, notes = notes,
+                            n_snapshot_rows = positions$n_snapshot_rows, n_fastloc = positions$n_fastloc,
+                            skipped_files = setdiff(unique(unlist(lapply(wc$runs, function(r) r$members))),
+                                                    positions$files))
+      if (lvl >= 2L && !is.na(wc$folder)) {
+        .log_detail(lvl, "WC folder: ", basename(wc$folder))
+        if (length(positions$files))
+          .log_subdetail(lvl, "position files: ", paste(basename(positions$files), collapse = ", "))
+      }
     }
     # verbose (level 2): one "ancillary tag" line, with each stream that device contributed nested beneath.
     if (lvl >= 2L && length(wc_anc)) {
       .log_detail(lvl, "ancillary tag: Wildlife Computers ",
                   if (!is.null(wc_model)) wc_model else "tag",
-                  if (!is.null(wc_serial)) paste0(" (", wc_serial, ")") else "")
+                  if (!is.null(wc_serial) && !is.na(wc_serial)) paste0(" (", wc_serial, ")") else "")
       if (!is.null(wc_anc$positions))
         .log_subdetail(lvl, "locations: ", .fmtFixTypes(wc_anc$positions$data$type))
       if (!is.null(wc_anc$dry)) {
@@ -1145,7 +1134,8 @@ importTagData <- function(data.folders,
     for (nm in names(att$ancillary)) meta$ancillary[[nm]] <- att$ancillary[[nm]]
     # co-deployed device identity (make / model / serial) for provenance and summaries: the serial anchors
     # it (present on every deployment), the model enriches it when the Summary.csv names one.
-    if (length(wc_anc))
+    if (!is.null(wc_provenance)) meta$ancillary$wc_import <- wc_provenance
+    if (!is.null(wc) && !is.na(wc$folder))
       meta$ancillary$source_device <- list(make = "Wildlife Computers",
                                            model  = wc_model  %||% NA_character_,
                                            serial = wc_serial %||% NA_character_)

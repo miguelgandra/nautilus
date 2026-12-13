@@ -23,7 +23,9 @@ filterLocations(
   output.dir = NULL,
   output.suffix = NULL,
   compress = TRUE,
-  verbose = "detailed"
+  verbose = "detailed",
+  max.residual = NULL,
+  max.time.error.s = NULL
 )
 }
 \arguments{
@@ -85,9 +87,8 @@ Ignored for other backgrounds and pre-fetched rasters.}
 \item{return.data}{Logical; whether to return datasets in memory (default \code{TRUE}). With
 \code{FALSE}, written \code{.rds} paths are returned invisibly, requiring \code{output.dir}.}
 
-\item{output.dir}{An existing directory in which datasets with a non-empty position record are
-saved as individual \code{<id>.rds} files. Supplying a directory triggers saving, including when
-no fixes were removed. Deployments without positions are not written. Default \code{NULL}.}
+\item{output.dir}{An existing directory in which datasets are saved as individual \code{<id>.rds}
+files, including deployments without position fixes. Default \code{NULL}.}
 
 \item{output.suffix}{Optional string appended to saved deployment identifiers before \code{.rds},
 to label a processing run or avoid overwriting earlier files. Default \code{NULL}.}
@@ -98,12 +99,17 @@ to label a processing run or avoid overwriting earlier files. Default \code{NULL
 
 \item{verbose}{How much detail to print: \code{0}/\code{"quiet"}, \code{1}/\code{"normal"}, or
 \code{2}/\code{"detailed"} (default), which adds per-check diagnostics.}
+
+\item{max.residual}{Optional exclusive upper limit on the WC FastGPS residual. Fixes at or
+above the limit are removed. A missing residual is reported and the fix is retained by this check.}
+
+\item{max.time.error.s}{Optional upper limit on the absolute WC FastGPS time error, in seconds.
+A missing time error is reported and the fix is retained by this check.}
 }
 \value{
 With \code{return.data = TRUE}, a named list of deployment datasets, with filtered
 ancillary position records where available and unchanged sensor time series. With
-\code{return.data = FALSE}, a character vector of written \code{.rds} paths, returned invisibly.
-Deployments without a position record are retained only in the in-memory result. Diagnostic
+\code{return.data = FALSE}, a character vector of written \code{.rds} paths, returned invisibly. Diagnostic
 graphics and saved files are optional side effects.
 }
 \description{
@@ -138,6 +144,8 @@ Enabled checks are applied in this order:
 \enumerate{
 \item Satellite count: remove \code{"FastGPS"} fixes with a known count below
 \code{min.satellites}.
+\item Residual and clock error: apply \code{max.residual} and \code{max.time.error.s}
+to Fastloc fixes with the requested diagnostic available.
 \item Distance: remove eligible fixes farther than \code{max.distance.km} from the reference
 deployment location. If that location is unavailable, a warning is issued and the distance
 check is skipped for that deployment; other checks continue.
@@ -164,19 +172,13 @@ types and the iteration limit can leave faster segments in the record.
 
 \subsection{Outputs and provenance}{
 
-There is no report-only mode: enabled checks immediately update returned or saved position records.
-Preserve the original inputs if removed coordinates must remain available for subsequent review.
-Supplied deployment metadata controls the reference location but does not replace stored deployment
-coordinates.
+Enabled checks update the returned or saved position record. Removed fixes and their first
+rejection reason are retained in \code{meta$ancillary$positions$rejected}. Supplied deployment
+metadata controls the distance reference without replacing stored deployment coordinates.
+The processing history records the enabled thresholds and total removed.
 
-Each deployment with positions receives a processing-history entry recording the three main
-thresholds and the number of removed fixes. Disabled thresholds are recorded as missing values.
-The full control object and removed coordinates are not stored in that entry. Use
-\code{\link[=processingHistory]{processingHistory()}} to inspect it; no deployment-exclusion log is written.
-
-Deployments without positions pass through unchanged in memory but are omitted from saved outputs
-and the returned file-path vector. With all threshold checks disabled, a warning is issued and
-position records are retained.
+Deployments without positions pass through, including when saving to disk. With all threshold
+checks disabled, a warning is issued and position records are retained.
 }
 
 \subsection{Diagnostics and dependencies}{

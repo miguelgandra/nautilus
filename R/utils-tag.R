@@ -246,6 +246,7 @@ is_nautilus_tag <- function(x) inherits(x, "nautilus_tag")
   tn <- as.numeric(x[[datetime.col]]); lo <- min(tn, na.rm = TRUE); hi <- max(tn, na.rm = TRUE)
   snap <- function(ft) if (is.na(ft) || ft < lo || ft > hi) NA_integer_ else which.min(abs(tn - ft))
   pos <- .tagPositions(x)                                          # WC fixes -> nearest in-window row
+  if (!is.null(pos$timing_eligible)) pos <- pos[which(pos$timing_eligible), , drop = FALSE]
   for (k in seq_len(nrow(pos))) {
     j <- snap(as.numeric(pos$datetime[k])); if (is.na(j)) next
     data.table::set(x, i = j, j = c("position_type", "lat", "lon", "quality"),
