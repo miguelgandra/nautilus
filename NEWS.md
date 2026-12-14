@@ -2,6 +2,19 @@
 
 ## Video rendering
 
+* `renderOverlayVideo()` gains an opt-in world orientation view driven by heading,
+  pitch and roll. `overlayTrajectoryView()` adds a fixed oblique camera for a close-up
+  of a reconstructed path. The controls work with standalone and footage dashboards.
+  Its opt-in depth style colors the completed trail and adds a solid preview and
+  gridded depth reference. The drop line and depth legend can be hidden, and
+  standalone renders can end with an azimuth sweep of the completed trail.
+  The trajectory camera can also follow the animal's heading during playback,
+  and the depth grid can show cardinal labels that turn with the plane.
+  Use `orientation.camera = "trajectory"` to share a moving trajectory camera
+  with the world orientation panel.
+  The motion readout uses `WBF` for manta and devil rays and `FSF` for sea turtles,
+  with `TBF` as the default.
+
 * `renderOverlayVideo(data, output, video = NULL, ...)` renders a silent sensor
   dashboard on black. **The positional argument order has changed.** Move the
   deployment and destination first and supply footage with `video = path`.
@@ -9,6 +22,10 @@
   `canvas.size` to change the dimensions and `overlay.fps` to change the frame rate.
   Use `start` and `end` for a short preview. Unbounded sensor renders above 3,600
   frames log a reminder before drawing.
+
+* Standalone renders support `playback.speed` for faster or slower playback at
+  the chosen output frame rate. Speeds other than real time display a badge
+  beside the sensor clock.
 
 * `renderOverlayVideo()` now passes filenames and filter graphs directly to FFmpeg
   on Windows, macOS and Linux. Video rendering requires the suggested package

@@ -34,7 +34,11 @@ renderOverlayVideo(
   crf = 23,
   overwrite = FALSE,
   keep.temp = FALSE,
-  verbose = "detailed"
+  verbose = "detailed",
+  orientation.view = c("rear", "world"),
+  trajectory.view = NULL,
+  orientation.camera = c("fixed", "trajectory"),
+  playback.speed = 1
 )
 }
 \arguments{
@@ -94,7 +98,7 @@ control.}
 animation. Requires a full orientation model module in a presentation dashboard; animation is
 unavailable in validation dashboards or when \code{orientation = "dials"}.}
 
-\item{overlay.fps}{Dashboard updates per second (at least 0.1). The default is 5 for rigid
+\item{overlay.fps}{Dashboard updates per second of video (at least 0.1). The default is 5 for rigid
 dashboards. With schematic motion the default is 30 for a standalone dashboard or the source
 frame rate with footage. This sets the output frame rate for standalone renders. With footage
 the output keeps the source frame rate. Low rates can undersample schematic motion.}
@@ -160,6 +164,32 @@ directory for diagnosis (default \code{FALSE}).}
 (default). Normal and detailed output include separate progress indicators for dashboard-frame
 rendering and FFmpeg encoding when the console supports live progress output. Detailed output
 prints each FFmpeg call as runnable R code. Use \code{keep.temp = TRUE} to replay it in the same session.}
+
+\item{orientation.view}{\code{"rear"} (default) shows pitch and roll from the rear and places heading on
+the compass. \code{"world"} uses heading, pitch and roll together in a fixed north/east/down frame.
+It requires a full orientation model in a presentation dashboard. Frames with missing attitude
+or heading display an unavailable indicator. Schematic wing or tail motion is controlled
+independently. The default world camera is at azimuth 30 and elevation 15 degrees.}
+
+\item{trajectory.view}{An \code{\link[=overlayTrajectoryView]{overlayTrajectoryView()}} to set the camera, framing and display of the
+full \code{"pseudo_trajectory"} module. \code{NULL} (default) uses the original surface-referenced
+projection. By default, with \code{orientation.view = "world"}, the model uses the configured
+azimuth and elevation. Set \code{follow.heading = TRUE} in \code{\link[=overlayTrajectoryView]{overlayTrajectoryView()}} to rotate
+the trajectory camera with heading during playback.
+Set \code{style = "depth"} in \code{\link[=overlayTrajectoryView]{overlayTrajectoryView()}} for a depth-colored trail and a reference grid.
+\code{show.cardinals = TRUE} labels that grid in its own plane.
+A nonzero \code{closing.sweep} adds a closing view to a standalone video.}
+
+\item{orientation.camera}{\code{"fixed"} (default) holds the world orientation camera at
+its configured azimuth and elevation, including while the trajectory camera turns.
+\code{"trajectory"} uses the trajectory camera for the orientation panel on each frame.
+This requires \code{orientation.view = "world"} and an explicit \code{trajectory.view}.
+When sharing a heading-following camera, pitch and roll are visible in the model
+and the compass still shows the recorded heading.}
+
+\item{playback.speed}{One finite positive number giving the playback speed relative to sensor
+time. The default \code{1} plays in real time. For standalone renders, \code{2} plays twice as fast and
+\code{0.5} plays at half speed, with the same output frame rate. With footage, only \code{1} is supported.}
 }
 \value{
 The \code{output} path, returned invisibly after the video has been written.
@@ -191,9 +221,15 @@ If omitted, the file-name timestamp is interpreted as UTC. Resolve clock offsets
 rendering using \code{\link[=getVideoMetadata]{getVideoMetadata()}} and \code{\link[=getVideoClockCorrections]{getVideoClockCorrections()}}.
 
 The requested bounds are clipped to the first and last sensor timestamps and, with footage,
-the video coverage. The interval must have positive duration. Frames start at the clipped
-lower bound and advance in steps of \code{1 / overlay.fps} up to the exclusive upper bound.
-A partial final frame rounds the standalone output duration up to a whole frame.
+the video coverage. The interval must have positive duration. At real-time speed, frames start
+at the clipped lower bound and advance in steps of \code{1 / overlay.fps} up to the exclusive upper
+bound. Standalone output duration rounds up to a whole output frame. At other speeds, the
+duration before rounding is the sensor interval duration divided by \code{playback.speed}.
+The frames are evenly spaced across the selected sensor interval and include both bounds when
+at least two frames fit.
+The clock shows sensor UTC and displays a speed badge at speeds other than \code{1}. Trace windows
+and motion frequency readouts use sensor time. Any closing camera sweep keeps its configured
+duration in output seconds.
 Scalar values use the most recent sensor observation at or before the frame time.
 Pitch is linearly interpolated. Roll and heading follow their shortest angular arc.
 Missing values and intervals longer than
@@ -289,18 +325,24 @@ Frequency is integrated over the full supplied sensor record, so restricting \co
 not change phase in overlapping clips. Missing estimates and long sensor gaps break a motion
 segment; the next valid segment restarts at \code{phase.offset}. An explicit logical
 \code{tbf_swimming = FALSE} shows a neutral model labelled as gliding. Unavailable estimates show
-a neutral model labelled as unavailable. The default amplitude reference is the 95th percentile
+a neutral model and a dash in the frequency readout. The default amplitude reference is the 95th percentile
 of valid positive amplitudes over the full supplied deployment. Amplitude scales the configured
 maximum visual bend with saturation; it does not measure tail displacement or joint angle.
 Frequency estimates do not recover actual beat phase. Keep full deployment data and use
 \code{start}/\code{end} for reproducible comparisons between overlapping clips.
 
-The original rear camera alignment is retained, without an oblique azimuth. A display-only
-pitch-zero rotation compensates the camera elevation before projection so descents and ascents
+The default rear camera uses a display-only pitch-zero rotation to compensate
+for camera elevation before projection. Descents and ascents then
 show symmetric signed pitch cues. Physical body rotations use x forward, y right, z down, with
-positive pitch nose up and positive roll right side down. Heading remains a separate compass.
-Animated insets display the interpolated driving frequency as \verb{TBF: X.XX Hz} below H/P/R with
-matching font size and weight, or \code{TBF: NA} during unavailable/gliding intervals.
+positive pitch nose up and positive roll right side down. In world view, heading turns the model
+clockwise around the world vertical, with zero towards north. World view uses the supplied heading
+reference. Verify that reference before comparing the model with a corrected track.
+Animated insets display the interpolated driving frequency below H/P/R. The
+label is \code{WBF} (wingbeat frequency) for manta and devil ray presets, \code{FSF}
+(flipper stroke frequency) for the turtle preset, and \code{TBF} (tailbeat
+frequency) by default. During unavailable or gliding intervals, the readout
+shows a dash after the same label. The motion input columns are the same
+for all models.
 
 \code{\link[=overlayModel]{overlayModel()}} validates custom geometry and optional per-vertex deformation weights before
 rendering. Geometry is prepared once and display scale stays fixed across frames. Custom meshes
@@ -332,6 +374,10 @@ t0 <- min(tag$datetime)
 renderOverlayVideo(tag, "preview.mp4", start = t0, end = t0 + 15)
 renderOverlayVideo(tag, "banner.mp4", end = t0 + 15, dashboard = "ribbon",
                    canvas.size = c(1920, 360))
+
+# Play 15 seconds of sensor data in about 7.5 seconds at 30 fps.
+renderOverlayVideo(tag, "preview-2x.mp4", start = t0, end = t0 + 15,
+                   overlay.fps = 30, playback.speed = 2)
 
 # With tail-beat estimates, inspect the animated model at 30 fps.
 renderOverlayVideo(tag, "motion.mp4", end = t0 + 15, dashboard = "focus",
@@ -379,6 +425,12 @@ renderOverlayVideo(tracked[["PIN_CAM_01"]], "./overlay/PIN_CAM_01_track.mp4",
                    video = video_metadata$file[1],
                    dashboard = "expanded",
                    video.start = video_metadata$start[1])
+
+# Use a fixed oblique camera for a close-up and full attitude with or without footage.
+renderOverlayVideo(tracked[["PIN_CAM_01"]], "./overlay/PIN_CAM_01_world.mp4",
+                   start = t0, end = t0 + 15, dashboard = "expanded",
+                   metrics = c("pseudo_trajectory", "depth", "orientation"),
+                   orientation.view = "world", trajectory.view = overlayTrajectoryView())
 }
 }
 \seealso{

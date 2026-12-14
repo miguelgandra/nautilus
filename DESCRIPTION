@@ -49,6 +49,7 @@ Suggests:
 	leaflet,
 	av,
 	processx (>= 3.5.3),
+	systemfonts (>= 1.2.0),
 	testthat (>= 3.0.0),
 	withr,
 	knitr,

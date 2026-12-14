@@ -40,7 +40,7 @@ Pass this object as \code{motion} to \code{\link[=renderOverlayVideo]{renderOver
 The default \code{motion = NULL} keeps models rigid. Phase is integrated from frequency;
 it does not recover measured tail position. Peak-to-trough signal amplitude is
 mapped linearly onto a fraction of \code{max.angle}, with saturation at \code{amplitude.reference}.
-Unavailable estimates show a neutral model labelled as unavailable. An explicit
+Unavailable estimates show a neutral model and a dash in the frequency readout. An explicit
 \code{tbf_swimming = FALSE} shows a neutral model labelled as gliding. Unknown swimming
 classification does not suppress otherwise valid estimates.
 }

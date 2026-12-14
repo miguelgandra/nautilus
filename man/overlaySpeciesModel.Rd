@@ -16,7 +16,8 @@ overlaySpeciesCatalog()
 \value{
 \code{overlaySpeciesModel()} returns a validated \code{nautilus_overlay_model}.
 \code{overlaySpeciesCatalog()} returns names, labels, taxa, mesh sizes and motion
-profiles. Model metadata contains identity, axes and component/region maps.
+profiles. Model metadata contains identity, the beat-frequency label, axes
+and component/region maps.
 }
 \description{
 Builds the production animal geometry, appearance and motion profile.

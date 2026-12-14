@@ -79,7 +79,7 @@
 
 .expect_overlay_production_metadata <- function(model) {
   testthat::expect_named(model$metadata,
-    c("id","label","taxon","axes","components","vertex.region","face.region"))
+    c("id","label","taxon","beat.label","axes","components","vertex.region","face.region"))
   testthat::expect_false("allocation" %in% names(model$metadata$components))
   spec <- nautilus:::.overlaySpeciesSpecs()[[model$name]]
   testthat::expect_false(any(c("revision","review","phase","features","references",

@@ -86,7 +86,7 @@ overlayModel <- function(vertices, faces, part = NULL, motion = c("none", "later
 #' The default `motion = NULL` keeps models rigid. Phase is integrated from frequency;
 #' it does not recover measured tail position. Peak-to-trough signal amplitude is
 #' mapped linearly onto a fraction of `max.angle`, with saturation at `amplitude.reference`.
-#' Unavailable estimates show a neutral model labelled as unavailable. An explicit
+#' Unavailable estimates show a neutral model and a dash in the frequency readout. An explicit
 #' `tbf_swimming = FALSE` shows a neutral model labelled as gliding. Unknown swimming
 #' classification does not suppress otherwise valid estimates.
 #'
@@ -118,7 +118,8 @@ overlayMotionControl <- function(method = c("auto", "peaks", "wavelet"), amplitu
 #' optional through `animate = TRUE` or [overlayMotionControl()].
 #' @return `overlaySpeciesModel()` returns a validated `nautilus_overlay_model`.
 #'   `overlaySpeciesCatalog()` returns names, labels, taxa, mesh sizes and motion
-#'   profiles. Model metadata contains identity, axes and component/region maps.
+#'   profiles. Model metadata contains identity, the beat-frequency label, axes
+#'   and component/region maps.
 #' @examples
 #' overlaySpeciesCatalog()
 #' model <- overlaySpeciesModel("blue_shark")
@@ -210,7 +211,8 @@ overlaySpeciesModel <- function(model = "blue_shark") {
             out$appearance$surface <- .compileSharkSurface(spec, geometry)
         }
     }
-    out$metadata <- list(id = model, label = spec$label, taxon = spec$taxon, axes = c(x = "forward",
+    out$metadata <- list(id = model, label = spec$label, taxon = spec$taxon,
+        beat.label = .overlayBeatLabel(model), axes = c(x = "forward",
         y = "right", z = "down"), components = components, vertex.region = geometry$region, face.region = geometry$face.region)
     out
 }
@@ -231,6 +233,11 @@ overlaySpeciesCatalog <- function() {
 
 # .orientationModelRegistry
 .orientationModelRegistry <- function() .overlaySpeciesSpecs()
+
+# The readout describes the preset's locomotion, independent of the mesh rig.
+.overlayBeatLabel <- function(id) {
+    switch(id %||% "", manta = "WBF", devil_ray = "WBF", turtle = "FSF", "TBF")
+}
 
 # Geometry validation ---------------------------------------------------
 
@@ -1187,7 +1194,7 @@ overlaySpeciesCatalog <- function() {
 
 
 # .overlayAttitudeRotation
-.overlayAttitudeRotation <- function(pitch, roll) {
+.overlayAttitudeRotation <- function(pitch, roll, heading = 0) {
     th <- (if (is.finite(pitch))
         pitch
     else 0) * pi/180
@@ -1196,7 +1203,11 @@ overlaySpeciesCatalog <- function() {
     else 0) * pi/180
     rx <- matrix(c(1, 0, 0, 0, cos(ro), -sin(ro), 0, sin(ro), cos(ro)), 3L, byrow = TRUE)
     ry <- matrix(c(cos(th), 0, sin(th), 0, 1, 0, -sin(th), 0, cos(th)), 3L, byrow = TRUE)
-    ry %*% rx
+    attitude <- ry %*% rx
+    if (heading == 0) return(attitude)
+    yaw <- heading * pi/180
+    rz <- matrix(c(cos(yaw), -sin(yaw), 0, sin(yaw), cos(yaw), 0, 0, 0, 1), 3L, byrow = TRUE)
+    rz %*% attitude
 }
 
 
@@ -1207,6 +1218,20 @@ overlaySpeciesCatalog <- function() {
     si <- sin(elevation)
     list(right = c(0, 1, 0), up = c(si, 0, -co), depth = c(co, 0, si), view.rotation = matrix(c(co, 0,
         -si, 0, 1, 0, si, 0, co), 3L, byrow = TRUE))
+}
+
+
+# Project north/east/down into screen coordinates. Camera azimuth points from the
+# subject towards the viewer. Depth points away from the viewer for face sorting.
+.overlayWorldCamera <- function(azimuth, elevation) {
+    azimuth <- azimuth * pi/180
+    elevation <- elevation * pi/180
+    horizontal <- c(cos(azimuth), sin(azimuth), 0)
+    down <- c(0, 0, 1)
+    list(right = c(sin(azimuth), -cos(azimuth), 0),
+        up = -sin(elevation) * horizontal - cos(elevation) * down,
+        depth = -cos(elevation) * horizontal + sin(elevation) * down,
+        view.rotation = diag(3))
 }
 
 
@@ -1271,7 +1296,7 @@ overlaySpeciesCatalog <- function() {
 
 # .drawPreparedAttitudeModel
 .drawPreparedAttitudeModel <- function(fd, theme, model, motion, label = NULL, body.col = "#ff453a",
-    show.heading = TRUE, pitch.col = "pitch", roll.col = "roll") {
+    show.heading = TRUE, pitch.col = "pitch", roll.col = "roll", world.camera = NULL) {
     pitch <- .scalarValue(fd, pitch.col)
     roll <- .scalarValue(fd, roll.col)
     heading <- .scalarValue(fd, "heading")
@@ -1279,14 +1304,21 @@ overlaySpeciesCatalog <- function() {
     graphics::plot(0, 0, type = "n", xlim = c(-1.35, 1.35), ylim = c(-1.55, 1.55), axes = FALSE, ann = FALSE,
         asp = 1)
     .drawPanelBackground(theme)
+    if (!is.null(label))
+        .drawMetricTitle(label, theme)
+    if (!is.null(world.camera) && (!valid.attitude || !is.finite(heading))) {
+        status <- if (!is.finite(heading)) "Heading unavailable" else "Orientation unavailable"
+        graphics::text(0, 0, status, col = theme$muted)
+        return(invisible(NULL))
+    }
     graphics::symbols(0, 0, circles = 1.05, inches = FALSE, add = TRUE, bg = grDevices::adjustcolor("black",
         0.58), fg = theme$border)
     graphics::segments(-0.94, 0, 0.94, 0, col = grDevices::adjustcolor("#64d2ff", 0.35), lwd = 1)
-    rotation <- .overlayAttitudeRotation(pitch, roll)
+    rotation <- .overlayAttitudeRotation(pitch, roll, if (is.null(world.camera)) 0 else heading)
     vertices <- if (is.null(motion) || !valid.attitude)
         model$vertices
     else .deformOverlayModel(model, fd$.motion.phase, fd$.motion.strength, motion$max.angle, motion$phase.lag)
-    camera <- .overlayAttitudeCamera()
+    camera <- if (is.null(world.camera)) .overlayAttitudeCamera() else world.camera
     projection <- .projectPreparedOverlayModel(model, vertices, rotation, camera)
     use.appearance <- missing(body.col) && valid.attitude
     if (use.appearance && !is.null(model$appearance))
@@ -1362,22 +1394,13 @@ overlaySpeciesCatalog <- function() {
                 lwd = 2, col = "#ff453a")
         }
     }
-    if (!is.null(label))
-        graphics::text(0, 1.38, label, cex = 1.35, font = 2, col = theme$text, xpd = NA)
     status <- if (!valid.attitude)
         "Orientation unavailable"
-    else if (!is.null(motion)) {
-        switch(fd$.motion.status, estimated = NULL, gliding = "Gliding", "Motion unavailable")
-    }
-    else NULL
+    else if (!is.null(motion) && identical(fd$.motion.status, "gliding"))
+        "Gliding"
     animated <- !is.null(motion)
-    value.cex <- if (animated)
-        0.98
-    else 1.05
     if (!is.null(status))
-        graphics::text(0, -1.12, status, cex = if (animated)
-            0.6
-        else 0.65, col = theme$muted)
+        graphics::text(0, -1.12, status, cex = 0.65, col = theme$muted, family = "sans", font = 1)
     values <- if (show.heading)
         sprintf("H %s\u00b0   P %s\u00b0   R %s\u00b0", .formatOverlayValue(heading, 0), .formatOverlayValue(pitch,
             0), .formatOverlayValue(roll, 0))
@@ -1385,15 +1408,16 @@ overlaySpeciesCatalog <- function() {
         0, signed = TRUE))
     graphics::text(0, if (animated)
         -1.29
-    else -1.38, values, cex = value.cex, col = theme$value, xpd = NA, font = 2)
+    else -1.38, values, cex = 0.90, col = theme$value, xpd = NA, family = "sans", font = 1)
     if (animated) {
         frequency <- .scalarValue(fd, ".motion.frequency")
         supported <- identical(fd$.motion.status, "estimated") && is.finite(frequency) && frequency >
             0
-        tbf <- if (supported)
-            sprintf("TBF: %.2f Hz", frequency)
-        else "TBF: NA"
-        graphics::text(0, -1.49, tbf, cex = value.cex, col = theme$value, font = 2, xpd = NA)
+        beat.label <- model$metadata$beat.label %||% .overlayBeatLabel(model$metadata$id)
+        readout <- if (supported)
+            sprintf("%s: %.2f Hz", beat.label, frequency)
+        else paste0(beat.label, ": -")
+        graphics::text(0, -1.49, readout, cex = 0.90, col = theme$value, xpd = NA, family = "sans", font = 1)
     }
     invisible(NULL)
 }

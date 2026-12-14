@@ -75,6 +75,17 @@ test_that("standalone renders require a valid canvas and a positive sensor inter
                "canvas.size")
 })
 
+test_that("playback speed requires a finite positive number and standalone rendering", {
+  sensor <- .mk_sensor(n = 3)
+  out <- tempfile(fileext = ".mp4")
+  for (speed in list(0, -1, NA_real_, Inf, NULL, "2", c(1, 2))) {
+    expect_error(renderOverlayVideo(sensor, out, playback.speed = speed), "playback.speed")
+  }
+  expect_error(renderOverlayVideo(sensor, out, video = "source.mp4", playback.speed = 2),
+               "playback.speed.*video = NULL")
+  expect_error(renderOverlayVideo(sensor, out, playback.speed = 1e-12), "Too many frames")
+})
+
 test_that("standalone rendering ignores explicit footage settings in one warning", {
   sensor <- .mk_sensor(n = 2)
   out <- withr::local_tempfile(fileext = ".mp4")
@@ -137,6 +148,11 @@ test_that("full-record notice precedes frame preparation and respects bounds and
   expect_false(grepl("full sensor record", preflight(start = t0)))
   expect_false(grepl("full sensor record", preflight(end = t0 + 121)))
   expect_false(grepl("full sensor record", preflight(fps = 5)))
+  fast <- preflight(playback.speed = 2)
+  expect_match(fast, "121 s")
+  expect_match(fast, "2\u00d7, 60.5 s output (1,815 frames)", fixed = TRUE)
+  expect_false(grepl("full sensor record", fast))
+  expect_match(preflight(fps = 20, playback.speed = 0.5), "full sensor record")
   expect_identical(preflight(verbose = FALSE), "")
 })
 
@@ -164,6 +180,66 @@ test_that("standalone MP4s use the sensor frame clock, canvas and silent stream"
         overlay.fps = 10, start = t0 + 1.75, end = t0 + 5)
   check("animated", c(640, 360), 30, 0.2, dashboard = "focus", metrics = "orientation",
         canvas.size = c(640, 360), start = t0 - 1, end = t0 + 0.2, animate = TRUE)
+})
+
+test_that("standalone playback speed changes sensor sampling at the same encoded frame rate", {
+  skip_if_not_installed("av")
+  skip_if_not_installed("processx", "3.5.3")
+  skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
+  sensor <- .mk_sensor(n = 3)
+  t0 <- sensor$datetime[1]
+  prepare <- .prepareOverlayFrameState
+  check.motion <- .checkOverlayMotionRate
+  sampled <- NULL
+  sensor.fps <- NULL
+  local_mocked_bindings(
+    .prepareOverlayFrameState = function(data, frame.times, ...) {
+      sampled <<- frame.times
+      prepare(data, frame.times, ...)
+    },
+    .checkOverlayMotionRate = function(state, overlay.fps, video.fps) {
+      sensor.fps <<- overlay.fps
+      check.motion(state, overlay.fps, video.fps)
+    }, .package = "nautilus")
+  check <- function(speed, offsets, rate, ...) {
+    out <- withr::local_tempfile(fileext = ".mp4")
+    renderOverlayVideo(sensor, out, dashboard = "focus", metrics = "depth",
+      canvas.size = c(640, 360), overlay.fps = 5, playback.speed = speed,
+      codec = "h264", verbose = FALSE, ...)
+    info <- av::av_video_info(out)
+    expect_equal(info$video$framerate, 5)
+    expect_equal(info$duration, length(offsets) / 5, tolerance = 0.002)
+    expect_equal(as.numeric(sampled - t0, units = "secs"), offsets, tolerance = 1e-6)
+    expect_equal(sensor.fps, rate)
+  }
+  check(1, seq(0, 1.8, by = 0.2), 5)
+  check(2, seq(0, 2, length.out = 5), 2.5)
+  check(0.5, seq(0, 2, length.out = 20), 10)
+  check(2, 0, 2.5, end = t0 + 0.1)
+})
+
+test_that("the speed badge sits next to the sensor clock and is hidden at real-time speed", {
+  t0 <- .mk_sensor(n = 1)$datetime
+  theme <- .overlayTheme("standalone")
+  calls <- list()
+  local_mocked_bindings(text = function(x, y, labels, ...) {
+    calls[[labels]] <<- c(x = x, y = y)
+  }, .package = "graphics")
+  grDevices::pdf(file = NULL)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  clock <- "2020-01-01 00:00:00.0"
+  .drawTimestamp(t0, theme)
+  expect_identical(calls, stats::setNames(list(c(x = 0.5, y = 0.52)), clock))
+  calls <- list()
+  speed <- "2\u00d7"
+  .drawTimestamp(t0, theme, speed)
+  expect_equal(calls[[clock]][["y"]], calls[[speed]][["y"]])
+  expect_lt(calls[[clock]][["x"]], calls[[speed]][["x"]])
+  calls <- list()
+  speed <- "0.5\u00d7"
+  .drawCaption(t0, "Validation", theme, speed)
+  expect_equal(calls[[clock]][["y"]], calls[[speed]][["y"]])
+  expect_gt(calls[[speed]][["y"]], calls[["Validation"]][["y"]])
 })
 
 test_that("standalone layouts draw one PNG per frame and clean up their sequences", {
@@ -233,6 +309,43 @@ test_that("the compare dashboard requires a candidates spec", {
                "candidates", ignore.case = TRUE)
 })
 
+test_that("view controls are opt-in and require the matching full module", {
+  expect_identical(formals(renderOverlayVideo)$orientation.view, quote(c("rear", "world")))
+  expect_null(formals(renderOverlayVideo)$trajectory.view)
+  expect_identical(formals(renderOverlayVideo)$orientation.camera, quote(c("fixed", "trajectory")))
+  expect_identical(overlayTrajectoryView(-105), overlayTrajectoryView(255))
+  expect_error(overlayTrajectoryView(Inf), "azimuth")
+  expect_error(overlayTrajectoryView(elevation = 91), "elevation")
+  expect_error(overlayTrajectoryView(show.surface = NA), "show.surface")
+  expect_identical(overlayTrajectoryView()$style, "classic")
+  expect_error(overlayTrajectoryView(style = "depth", show.surface = TRUE), "show.surface")
+  expect_error(overlayTrajectoryView(reference.depth = 106), "reference.depth")
+  expect_error(overlayTrajectoryView(style = "depth", reference.depth = Inf), "reference.depth")
+  expect_error(overlayTrajectoryView(style = "depth", show.drop.line = NA), "show.drop.line")
+  expect_error(overlayTrajectoryView(style = "depth", show.depth.legend = NA), "show.depth.legend")
+  expect_error(overlayTrajectoryView(closing.sweep = 12), "closing.sweep")
+  expect_error(overlayTrajectoryView(style = "depth", closing.sweep = 12, closing.duration = 0), "closing.duration")
+  expect_false(overlayTrajectoryView()$follow.heading)
+  expect_error(overlayTrajectoryView(follow.heading = NA), "follow.heading")
+  expect_false(overlayTrajectoryView()$show.cardinals)
+  expect_error(overlayTrajectoryView(show.cardinals = NA), "show.cardinals")
+  expect_error(overlayTrajectoryView(style = "depth", follow.heading = TRUE, closing.sweep = 12), "cannot be combined")
+
+  sensor <- .mk_sensor()
+  out <- tempfile(fileext = ".mp4")
+  expect_error(renderOverlayVideo(sensor, out, orientation = "dials", orientation.view = "world"), "full orientation")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "validation", orientation.view = "world"), "full orientation")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "focus", orientation.view = "world"), "full orientation")
+  expect_error(renderOverlayVideo(sensor, out, trajectory.view = overlayTrajectoryView()), "full.*pseudo_trajectory")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "focus", metrics = c("depth", "pseudo_trajectory"),
+                                  trajectory.view = overlayTrajectoryView()), "full.*pseudo_trajectory")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "expanded", trajectory.view = list()), "overlayTrajectoryView")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "expanded",
+    trajectory.view = overlayTrajectoryView(), orientation.camera = "trajectory"), "orientation.view")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "expanded",
+    orientation.view = "world", orientation.camera = "trajectory"), "trajectory.view")
+})
+
 test_that("all dashboards render a frame without error (including NA-tolerant modules)", {
   clip <- .mk_sensor()
   clip$heading[1] <- NA_real_; clip$roll[2] <- NA_real_         # NAs must not break any panel
@@ -272,6 +385,32 @@ test_that("the prepared attitude drawer is NA-tolerant and draws", {
   }
 })
 
+test_that("presentation panel titles share typography and depth is a separate readout", {
+  clip <- .mk_sensor(n = 8)
+  clip$depth <- 105.25
+  plan <- .resolveDashboardPlan("expanded", c("pseudo_trajectory", "depth", "orientation"))
+  plan$wide <- plan$standalone <- TRUE
+  cardinals <- requireNamespace("systemfonts", quietly = TRUE) && utils::packageVersion("systemfonts") >= "1.2.0"
+  plan$trajectory.view <- overlayTrajectoryView(255, 20, style = "depth", show.cardinals = cardinals)
+  context <- .prepareOverlayContext(clip, plan)
+  captured <- list()
+  local_mocked_bindings(text = function(x, y, labels, ...) {
+    if (length(labels) == 1L)
+      captured[[as.character(labels)]] <<- c(list(y = graphics::grconvertY(y, "user", "nfc")), list(...))
+  }, .package = "graphics")
+  grDevices::pdf(file = NULL, width = 12, height = 7)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  .drawPreparedOverlayDashboard(as.list(clip[3]), clip, clip$datetime[3], 18, 30,
+    .overlayTheme("standalone"), NULL, NULL, plan, context, .prepareOverlayModel("manta"), NULL)
+  titles <- c("3D Reconstructed Trajectory", "Depth", "Orientation")
+  expect_true(all(titles %in% names(captured)))
+  expect_equal(unname(vapply(captured[titles], function(x) x$cex, 0)), rep(1.18, 3))
+  expect_true(all(vapply(captured[titles], function(x) x$font == 2 && x$family == "sans", TRUE)))
+  expect_lt(captured[["105.25 m"]]$y, captured[["Depth"]]$y)
+  expect_lt(captured[["105.25 m"]]$cex, captured[["Depth"]]$cex)
+  expect_identical(captured[["105.25 m"]]$font, 1)
+})
+
 test_that("pseudo-trajectory preparation fixes projection, bounds, and exaggeration for the clip", {
   sensor <- .mk_sensor(n = 120)
   sensor$datetime[61:120] <- sensor$datetime[61:120] + 1000
@@ -283,6 +422,143 @@ test_that("pseudo-trajectory preparation fixes projection, bounds, and exaggerat
   expect_gte(track$vertical_exaggeration, 1)
   expect_lte(track$vertical_exaggeration, 8)
   expect_gt(length(unique(track$segment)), 1)                 # paths never bridge a sensor-data gap
+})
+
+test_that("the oblique path frames the clip in metres and preserves gaps", {
+  sensor <- .mk_sensor(n = 8)
+  start <- sensor$datetime[1]
+  sensor$datetime <- start + c(0:4, 50:52)
+  sensor$pseudo_depth <- c(1, 103, 105, 104, 1, 105, 104, 104)
+  sensor$pseudo_lon[1] <- sensor$pseudo_lon[1] + 1
+  view <- overlayTrajectoryView(azimuth = 255, elevation = 0)
+  plan <- .resolveDashboardPlan("expanded", "pseudo_trajectory")
+  legacy <- .prepareOverlayContext(sensor, plan)$trajectory
+  expect_identical(legacy, .preparePseudoTrajectory(sensor))
+  plan$trajectory.view <- view
+  limits <- start + c(1.25, 2.75)
+  close <- .prepareOverlayContext(sensor, plan, limits)$trajectory
+  expect_true(close$available)
+  expect_equal(close$datetime - as.numeric(start), c(1.25, 2, 2.75))
+  expect_equal(diff(close$path[, 2]), -diff(c(103.5, 105, 104.25)))
+  expect_true(all(close$depth.ticks > 100))
+  expect_null(close$surface)
+  plan$trajectory.view <- overlayTrajectoryView(255, 0, show.surface = TRUE)
+  with.surface <- .prepareOverlayContext(sensor, plan, limits)$trajectory
+  expect_equal(with.surface$path, close$path)
+  expect_gt(diff(with.surface$ylim), 100)
+  expect_lt(diff(close$ylim), 10)
+  expect_lt(diff(close$xlim), 10)
+
+  gap <- .prepareObliqueTrajectory(sensor, view, start + c(1, 51))
+  expect_gt(length(unique(gap$segment)), 1L)
+  markers <- list()
+  local_mocked_bindings(points = function(x, y, ...) { markers[[length(markers) + 1L]] <<- c(x, y) },
+                        .package = "graphics")
+  grDevices::pdf(file = NULL, width = 8, height = 8)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  theme <- .overlayTheme()
+  .drawPseudoTrajectory(close, start + 1.5, 10, NA_real_, theme)
+  .drawPseudoTrajectory(close, start + 2.5, 10, NA_real_, theme)
+  .drawPseudoTrajectory(gap, start + 20, 50, NA_real_, theme)
+  expect_length(markers, 2L)
+  expect_equal(markers[[1]], close$path[1, ] + (close$path[2, ] - close$path[1, ]) / 3)
+})
+
+test_that("the depth style uses one clip-wide scale and projects the marker onto the grid", {
+  sensor <- .mk_sensor(n = 7)
+  start <- sensor$datetime[1]
+  sensor$datetime <- start + c(0:3, 50:52)
+  sensor$pseudo_depth <- c(200, 101, 102, 103, 104, 105, 105)
+  view <- overlayTrajectoryView(255, 20, style = "depth", reference.depth = 106)
+  limits <- start + c(1, 52)
+  track <- .prepareObliqueTrajectory(sensor, view, limits)
+  style <- track$depth.style
+  expect_equal(style$range, c(101, 105))
+  expect_equal(style$reference.depth, 106)
+  expect_equal(style$edges, c(1, 2, 4, 5))
+  expect_equal(length(unique(style$colour[style$edges])), 4L)
+  expect_equal(style$footprint[1, ] - track$path[1, ], c(0, -5 * cos(20 * pi / 180)))
+  shallow <- overlayTrajectoryView(style = "depth", reference.depth = 104)
+  expect_error(.prepareObliqueTrajectory(sensor, shallow, limits), "deepest trajectory point")
+  auto <- .prepareObliqueTrajectory(sensor, overlayTrajectoryView(style = "depth"), limits)
+  expect_gt(auto$depth.style$reference.depth, 105)
+  flat <- .prepareObliqueTrajectory(sensor, view, start + c(51, 52))
+  expect_equal(flat$depth.style$range, c(105, 105))
+
+  points <- list()
+  local_mocked_bindings(points = function(x, y, ...) { points[[length(points) + 1L]] <<- c(x, y) },
+                        .package = "graphics")
+  grDevices::pdf(file = NULL, width = 8, height = 8)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  theme <- .overlayTheme()
+  .drawPseudoTrajectory(track, start + 1.5, 0.1, 270, theme)
+  .drawPseudoTrajectory(track, start + 20, 0.1, 270, theme)
+  expect_length(points, 2L)
+  expect_equal(points[[1]], colMeans(style$footprint[1:2, ]))
+  expect_equal(points[[2]], colMeans(track$path[1:2, ]))
+  expect_no_error(.drawPseudoTrajectory(flat, start + 51, 0.1, 270, theme))
+})
+
+test_that("the closing camera keeps framing fixed and projects the footprint with the trail", {
+  sensor <- .mk_sensor(n = 8)
+  view <- overlayTrajectoryView(255, 20, style = "depth", show.drop.line = FALSE,
+                                show.depth.legend = FALSE, closing.sweep = 12)
+  track <- .prepareObliqueTrajectory(sensor, view)
+  closing <- .projectObliqueTrajectory(track, .overlayWorldCamera(267, 20))
+  fixed <- .prepareObliqueTrajectory(sensor, overlayTrajectoryView(267, 20, style = "depth"))
+  expect_equal(closing$path, fixed$path)
+  expect_equal(closing$floor, fixed$floor)
+  expect_equal(closing$depth.style$footprint, fixed$depth.style$footprint)
+  expect_identical(closing$xlim, track$xlim)
+  expect_identical(closing$ylim, track$ylim)
+  expect_identical(closing$scale_m, track$scale_m)
+  expect_false(closing$depth.style$show.depth.legend)
+
+  shadows <- list()
+  local_mocked_bindings(polygon = function(x, y, ...) { shadows[[length(shadows) + 1L]] <<- list(x, y) },
+                        .package = "graphics")
+  local_mocked_bindings(.drawTrajectoryDepthLegend = function(...) stop("unexpected colorbar"),
+                        .package = "nautilus")
+  grDevices::pdf(file = NULL, width = 8, height = 8)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  for (i in 2:3)
+    .drawPseudoTrajectory(track, sensor$datetime[i], 10, NA_real_, .overlayTheme())
+  expect_length(shadows, 2L)
+  expect_equal(vapply(shadows[[1]], function(x) diff(range(x)), 0.0),
+               vapply(shadows[[2]], function(x) diff(range(x)), 0.0))
+  for (i in 1:2)
+    expect_equal(vapply(shadows[[i]], function(x) mean(range(x)), 0.0),
+                 unname(track$depth.style$footprint[i + 1L, ]))
+})
+
+test_that("cardinal labels lie in the reference plane outside the corresponding edges", {
+  skip_if_not_installed("systemfonts", "1.2.0")
+  north <- c(-2, 4)
+  east <- c(-4, 6)
+  labels <- na.omit(.referencePlaneCardinals(north, east, down = 106))
+  expect_true(all(labels[, 3L] == 106))
+  expect_identical(unique(rownames(labels)), c("N", "S", "E", "W"))
+  expect_true(all(labels[rownames(labels) == "N", 1L] > north[2L]))
+  expect_true(all(labels[rownames(labels) == "S", 1L] < north[1L]))
+  expect_true(all(labels[rownames(labels) == "E", 2L] > east[2L]))
+  expect_true(all(labels[rownames(labels) == "W", 2L] < east[1L]))
+  for (label in c("N", "S"))
+    expect_equal(mean(range(labels[rownames(labels) == label, 2L])), mean(east))
+  for (label in c("E", "W"))
+    expect_equal(mean(range(labels[rownames(labels) == label, 1L])), mean(north))
+
+  sensor <- .mk_sensor(n = 6)
+  view <- overlayTrajectoryView(351, 20, style = "depth", follow.heading = TRUE, show.cardinals = TRUE)
+  prepared <- .prepareObliqueTrajectory(sensor, view)
+  camera <- .overlayWorldCamera(29, 20)
+  track <- .projectObliqueTrajectory(prepared, camera)
+  expect_equal(track$depth.style$cardinals, track$world$cardinals %*% cbind(camera$right, camera$up))
+  projected <- na.omit(track$depth.style$cardinals)
+  expect_true(all(projected[, 1L] >= track$xlim[1L] & projected[, 1L] <= track$xlim[2L]))
+  expect_true(all(projected[, 2L] >= track$ylim[1L] & projected[, 2L] <= track$ylim[2L]))
+  grDevices::pdf(file = NULL, width = 8, height = 8)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  expect_no_error(.drawPseudoTrajectory(track, sensor$datetime[3L], 10, 29, .overlayTheme()))
 })
 
 test_that("metric ranges are robust and vertical velocity is symmetric", {
@@ -389,6 +665,131 @@ test_that("end-to-end: composites a dashboard panel beside a synthetic source vi
                        animate = TRUE, overlay.fps = 20, codec = "h264", crf = 30, verbose = FALSE))))
   expect_true(file.exists(manta_out))
   expect_equal(av::av_video_info(manta_out)$video$width, 480)
+})
+
+test_that("the shared world camera works with standalone and footage dashboards", {
+  skip_if_not_installed("av")
+  skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
+  sensor <- .mk_sensor(n = 3)
+  sensor$heading <- c(359, 1, NA_real_)
+  view <- overlayTrajectoryView(255, 15)
+  camera <- .overlayWorldCamera(view$azimuth, view$elevation)
+  draw.dashboard <- .drawPreparedOverlayDashboard
+  local_mocked_bindings(.drawPreparedOverlayDashboard = function(fd, clip, current.time, depth.window,
+                                 activity.window, theme, caption, candidates, plan, context, model, motion) {
+    expect_identical(plan$world.camera, camera)
+    expect_identical(context$trajectory$camera, camera)
+    expect_identical(context$trajectory$depth.style$reference.depth, plan$trajectory.view$reference.depth)
+    draw.dashboard(fd, clip, current.time, depth.window, activity.window,
+                   theme, caption, candidates, plan, context, model, motion)
+  }, .package = "nautilus")
+  render <- function(output, ...) {
+    renderOverlayVideo(sensor, output, dashboard = "expanded",
+      metrics = c("pseudo_trajectory", "depth", "orientation"), orientation.model = "manta",
+      orientation.view = "world", trajectory.view = view,
+      animate = FALSE, overlay.fps = 5, codec = "h264", verbose = FALSE, ...)
+  }
+  output <- withr::local_tempfile(fileext = ".mp4")
+  expect_no_error(render(output, canvas.size = c(640, 360)))
+  info <- av::av_video_info(output)
+  expect_equal(c(info$video$width, info$video$height, info$video$framerate), c(640, 360, 5))
+  expect_equal(info$duration, 2, tolerance = 0.001)
+  overlaid <- withr::local_tempfile(fileext = ".mp4")
+  expect_no_error(render(overlaid, video = output, video.start = sensor$datetime[1],
+                         composition = "overlay"))
+  video.info <- av::av_video_info(overlaid)
+  expect_equal(c(video.info$video$width, video.info$video$height), c(640, 360))
+
+  view <- overlayTrajectoryView(255, 15, style = "depth", reference.depth = max(sensor$pseudo_depth) + 1)
+  depth_out <- withr::local_tempfile(fileext = ".mp4")
+  expect_no_error(render(depth_out, canvas.size = c(640, 360)))
+  expect_equal(av::av_video_info(depth_out)$duration, 2, tolerance = 0.001)
+})
+
+test_that("a shared closing sweep follows playback and holds the last sensor time", {
+  skip_if_not_installed("av")
+  skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
+  sensor <- .mk_sensor(n = 3)
+  view <- overlayTrajectoryView(255, 20, style = "depth", closing.sweep = 12, closing.duration = 1)
+  output <- withr::local_tempfile(fileext = ".mp4")
+  frames <- list()
+  draw.dashboard <- .drawPreparedOverlayDashboard
+  local_mocked_bindings(.drawPreparedOverlayDashboard = function(fd, clip, current.time, depth.window,
+                                 activity.window, theme, caption, candidates, plan, context, model, motion) {
+    frames[[length(frames) + 1L]] <<- list(time = current.time, camera = context$trajectory$camera,
+                                         xlim = context$trajectory$xlim)
+    expect_identical(plan$world.camera, context$trajectory$camera)
+    draw.dashboard(fd, clip, current.time, depth.window, activity.window,
+                   theme, caption, candidates, plan, context, model, motion)
+  }, .package = "nautilus")
+  expect_no_error(renderOverlayVideo(sensor, output, dashboard = "expanded", metrics = c("pseudo_trajectory", "orientation"),
+    trajectory.view = view, orientation.view = "world", orientation.camera = "trajectory",
+    canvas.size = c(640, 360), overlay.fps = 5, codec = "h264", verbose = FALSE))
+  expect_equal(av::av_video_info(output)$duration, 3, tolerance = 0.001)
+  expect_length(frames, 15L)
+  expect_true(all(vapply(frames[1:11], function(frame) identical(frame$camera, .overlayWorldCamera(255, 20)), TRUE)))
+  expect_identical(frames[[15]]$camera, .overlayWorldCamera(267, 20))
+  expect_true(all(vapply(frames[11:15], function(frame) frame$time == max(sensor$datetime), TRUE)))
+  expect_identical(frames[[1]]$xlim, frames[[15]]$xlim)
+
+  frames <- list()
+  faster <- withr::local_tempfile(fileext = ".mp4")
+  renderOverlayVideo(sensor, faster, dashboard = "expanded", metrics = c("pseudo_trajectory", "orientation"),
+    trajectory.view = view, orientation.view = "world", orientation.camera = "trajectory",
+    canvas.size = c(640, 360), overlay.fps = 5, playback.speed = 2, codec = "h264", verbose = FALSE)
+  expect_equal(av::av_video_info(faster)$duration, 2, tolerance = 0.001)
+  expect_length(frames, 10L)
+  expect_true(all(vapply(frames[5:10], function(frame) frame$time == max(sensor$datetime), TRUE)))
+  expect_identical(frames[[10]]$camera, .overlayWorldCamera(267, 20))
+
+  expect_error(renderOverlayVideo(sensor, withr::local_tempfile(fileext = ".mp4"), video = output,
+    dashboard = "expanded", metrics = "pseudo_trajectory", trajectory.view = view, verbose = FALSE),
+    "standalone render")
+})
+
+test_that("a following trajectory camera uses wrapped heading and can share its frame with the model", {
+  skip_if_not_installed("av")
+  skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
+  sensor <- .mk_sensor(n = 6)
+  sensor$heading <- c(NA_real_, 359, 1, NA_real_, 31, 33)
+  view <- overlayTrajectoryView(351, 20, style = "depth", follow.heading = TRUE)
+  output <- withr::local_tempfile(fileext = ".mp4")
+  cameras <- list()
+  model.cameras <- list()
+  draw.dashboard <- .drawPreparedOverlayDashboard
+  prepared <- .prepareObliqueTrajectory(sensor, view)
+  model.camera <- .overlayWorldCamera(351, 20)
+  for (azimuth in seq(0, 315, by = 45)) {
+    track <- .projectObliqueTrajectory(prepared, .overlayWorldCamera(azimuth, 20))
+    extent <- rbind(track$path, track$floor)
+    expect_true(all(extent[, 1L] >= track$xlim[1L] & extent[, 1L] <= track$xlim[2L]))
+    expect_true(all(extent[, 2L] >= track$ylim[1L] & extent[, 2L] <= track$ylim[2L]))
+    expect_identical(track$depth.axis, prepared$depth.axis)
+  }
+  local_mocked_bindings(.drawPreparedOverlayDashboard = function(fd, clip, current.time, depth.window,
+                                 activity.window, theme, caption, candidates, plan, context, model, motion) {
+    cameras[[length(cameras) + 1L]] <<- context$trajectory$camera
+    model.cameras[[length(model.cameras) + 1L]] <<- plan$world.camera
+    expect_identical(context$trajectory$xlim, prepared$xlim)
+    expect_identical(context$trajectory$ylim, prepared$ylim)
+    draw.dashboard(fd, clip, current.time, depth.window, activity.window,
+                   theme, caption, candidates, plan, context, model, motion)
+  }, .package = "nautilus")
+  render <- function(output, ...) renderOverlayVideo(sensor, output, dashboard = "expanded",
+    metrics = c("pseudo_trajectory", "depth", "orientation"), trajectory.view = view,
+    orientation.view = "world", canvas.size = c(640, 360), overlay.fps = 2,
+    codec = "h264", verbose = FALSE, ...)
+  expected <- lapply(c(351, 351, 179, 180, 181, 181, 181, 181, 211, 212), .overlayWorldCamera, elevation = 20)
+  expect_no_error(render(output))
+  expect_equal(cameras, expected)
+  expect_equal(model.cameras, rep(list(model.camera), length(expected)))
+  expect_equal(av::av_video_info(output)$duration, 5, tolerance = 0.001)
+  cameras <- model.cameras <- list()
+  shared <- withr::local_tempfile(fileext = ".mp4")
+  expect_no_error(render(shared, orientation.camera = "trajectory"))
+  expect_equal(cameras, expected)
+  expect_identical(model.cameras, cameras)
+  expect_equal(av::av_video_info(shared)$duration, 5, tolerance = 0.001)
 })
 
 test_that("HEVC supports an animated custom model beside the video with the hvc1 tag", {

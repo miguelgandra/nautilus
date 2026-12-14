@@ -129,7 +129,44 @@ test_that("the original rear camera has a zeroed pitch reference and no heading-
   }
 })
 
-test_that("animated TBF readout follows the current driving frequency and withholds unsupported values", {
+test_that("world heading rotates north towards east and keeps the vertical attitude", {
+  rotate <- nautilus:::.overlayAttitudeRotation
+  nose <- c(1, 0, 0)
+  expect_equal(drop(rotate(0, 0, 90) %*% nose), c(0, 1, 0))
+  expect_equal(drop(rotate(0, 0, 270) %*% nose), c(0, -1, 0))
+  expect_identical(rotate(20, 40, 0), rotate(20, 40))
+  expect_equal(rotate(20, 40, 123)[3, ], rotate(20, 40)[3, ])
+  expect_equal(crossprod(rotate(20, 40, 123)), diag(3), tolerance = 1e-12)
+  camera <- nautilus:::.overlayWorldCamera(0, 15)
+  expect_equal(camera$right, c(0, -1, 0))
+  expect_equal(crossprod(cbind(camera$right, camera$up, camera$depth)), diag(3), tolerance = 1e-12)
+
+  d <- .overlay_fixture(t = c(0, .125))
+  d$heading <- c(359, 1)
+  at <- d$datetime[1] + c(0, .0625, .125)
+  headings <- nautilus:::.prepareOverlayFrameState(d, at)$frames$heading
+  expect_equal(headings, c(359, 0, 1), tolerance = 1e-5)
+  vectors <- vapply(headings, function(h) drop(rotate(0, 0, h) %*% nose), numeric(3))
+  expect_true(all(vectors[1, ] > .99))
+})
+
+test_that("missing world heading displays an unavailable indicator without projecting the mesh", {
+  labels <- character()
+  record <- function(label) labels <<- c(labels, label)
+  local_mocked_bindings(text = function(x, y, labels, ...) {
+    record(labels)
+  }, .package = "graphics")
+  local_mocked_bindings(.projectPreparedOverlayModel = function(...) stop("unexpected projection"),
+                        .package = "nautilus")
+  grDevices::pdf(file = NULL)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  nautilus:::.drawPreparedAttitudeModel(list(pitch = 10, roll = -20, heading = NA_real_),
+    nautilus:::.overlayTheme(), nautilus:::.prepareOverlayModel("manta"), NULL,
+    world.camera = nautilus:::.overlayWorldCamera(255, 15))
+  expect_identical(labels, "Heading unavailable")
+})
+
+test_that("animated readouts use the current driving frequency and the preset's label", {
   d <- .overlay_fixture()
   motion <- .overlay_motion(d)
   state <- nautilus:::.prepareOverlayFrameState(d, d$datetime[1] + .5, motion)
@@ -156,19 +193,36 @@ test_that("animated TBF readout follows the current driving frequency and withho
   expect_lt(captured[[tbf]]$y, captured[[hpr]]$y)
   expect_gte(captured[[tbf]]$y, graphics::par("usr")[3])
   expect_identical(captured[[tbf]]$cex, captured[[hpr]]$cex)
-  expect_identical(captured[[tbf]]$font, captured[[hpr]]$font)
+  expect_identical(captured[[tbf]]$font, 1)
+  expect_identical(captured[[hpr]]$font, 1)
   expect_false(any(grepl("Schematic motion|peaks", labels)))
   expect_false(any(startsWith(draw(NULL), "TBF:")))
   for (status in c("unavailable", "gliding")) {
     fd$.motion.status <- status
     fd$.motion.frequency <- 0
     labels <- draw(motion)
-    expect_true("TBF: NA" %in% labels)
-    expect_false(any(grepl("Schematic motion|peaks", labels)))
+    expect_true("TBF: -" %in% labels)
+    expect_false(any(grepl("Schematic motion|peaks|Motion unavailable", labels)))
   }
   fd$.motion.status <- "estimated"
   fd$.motion.frequency <- NA_real_
-  expect_true("TBF: NA" %in% draw(motion))
+  expect_true("TBF: -" %in% draw(motion))
+
+  labels_by_model <- c(manta = "WBF", devil_ray = "WBF", turtle = "FSF")
+  for (preset in names(labels_by_model)) {
+    model <- nautilus:::.prepareOverlayModel(preset, 20)
+    prefix <- labels_by_model[[preset]]
+    expect_identical(model$metadata$beat.label, prefix)
+    fd$.motion.status <- "estimated"
+    fd$.motion.frequency <- .437
+    expect_true(sprintf("%s: 0.44 Hz", prefix) %in% draw(motion))
+    fd$.motion.status <- "unavailable"
+    expect_true(paste0(prefix, ": -") %in% draw(motion))
+
+    # Species objects created before this metadata field use their preset ID.
+    model$metadata$beat.label <- NULL
+    expect_true(paste0(prefix, ": -") %in% draw(motion))
+  }
 })
 
 test_that("phase is the time integral of frequency and is independent of the requested clip", {

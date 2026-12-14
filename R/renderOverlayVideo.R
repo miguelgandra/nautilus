@@ -54,7 +54,7 @@
 #' @param motion `NULL` (default) for a rigid model, or [overlayMotionControl()] to enable schematic
 #'   animation. Requires a full orientation model module in a presentation dashboard; animation is
 #'   unavailable in validation dashboards or when `orientation = "dials"`.
-#' @param overlay.fps Dashboard updates per second (at least 0.1). The default is 5 for rigid
+#' @param overlay.fps Dashboard updates per second of video (at least 0.1). The default is 5 for rigid
 #'   dashboards. With schematic motion the default is 30 for a standalone dashboard or the source
 #'   frame rate with footage. This sets the output frame rate for standalone renders. With footage
 #'   the output keeps the source frame rate. Low rates can undersample schematic motion.
@@ -105,6 +105,28 @@
 #'   (default). Normal and detailed output include separate progress indicators for dashboard-frame
 #'   rendering and FFmpeg encoding when the console supports live progress output. Detailed output
 #'   prints each FFmpeg call as runnable R code. Use `keep.temp = TRUE` to replay it in the same session.
+#' @param orientation.view `"rear"` (default) shows pitch and roll from the rear and places heading on
+#'   the compass. `"world"` uses heading, pitch and roll together in a fixed north/east/down frame.
+#'   It requires a full orientation model in a presentation dashboard. Frames with missing attitude
+#'   or heading display an unavailable indicator. Schematic wing or tail motion is controlled
+#'   independently. The default world camera is at azimuth 30 and elevation 15 degrees.
+#' @param trajectory.view An [overlayTrajectoryView()] to set the camera, framing and display of the
+#'   full `"pseudo_trajectory"` module. `NULL` (default) uses the original surface-referenced
+#'   projection. By default, with `orientation.view = "world"`, the model uses the configured
+#'   azimuth and elevation. Set `follow.heading = TRUE` in [overlayTrajectoryView()] to rotate
+#'   the trajectory camera with heading during playback.
+#'   Set `style = "depth"` in [overlayTrajectoryView()] for a depth-colored trail and a reference grid.
+#'   `show.cardinals = TRUE` labels that grid in its own plane.
+#'   A nonzero `closing.sweep` adds a closing view to a standalone video.
+#' @param orientation.camera `"fixed"` (default) holds the world orientation camera at
+#'   its configured azimuth and elevation, including while the trajectory camera turns.
+#'   `"trajectory"` uses the trajectory camera for the orientation panel on each frame.
+#'   This requires `orientation.view = "world"` and an explicit `trajectory.view`.
+#'   When sharing a heading-following camera, pitch and roll are visible in the model
+#'   and the compass still shows the recorded heading.
+#' @param playback.speed One finite positive number giving the playback speed relative to sensor
+#'   time. The default `1` plays in real time. For standalone renders, `2` plays twice as fast and
+#'   `0.5` plays at half speed, with the same output frame rate. With footage, only `1` is supported.
 #'
 #' @details
 #' ## Sensor-only previews
@@ -127,9 +149,15 @@
 #' rendering using [getVideoMetadata()] and [getVideoClockCorrections()].
 #'
 #' The requested bounds are clipped to the first and last sensor timestamps and, with footage,
-#' the video coverage. The interval must have positive duration. Frames start at the clipped
-#' lower bound and advance in steps of `1 / overlay.fps` up to the exclusive upper bound.
-#' A partial final frame rounds the standalone output duration up to a whole frame.
+#' the video coverage. The interval must have positive duration. At real-time speed, frames start
+#' at the clipped lower bound and advance in steps of `1 / overlay.fps` up to the exclusive upper
+#' bound. Standalone output duration rounds up to a whole output frame. At other speeds, the
+#' duration before rounding is the sensor interval duration divided by `playback.speed`.
+#' The frames are evenly spaced across the selected sensor interval and include both bounds when
+#' at least two frames fit.
+#' The clock shows sensor UTC and displays a speed badge at speeds other than `1`. Trace windows
+#' and motion frequency readouts use sensor time. Any closing camera sweep keeps its configured
+#' duration in output seconds.
 #' Scalar values use the most recent sensor observation at or before the frame time.
 #' Pitch is linearly interpolated. Roll and heading follow their shortest angular arc.
 #' Missing values and intervals longer than
@@ -221,18 +249,24 @@
 #' not change phase in overlapping clips. Missing estimates and long sensor gaps break a motion
 #' segment; the next valid segment restarts at `phase.offset`. An explicit logical
 #' `tbf_swimming = FALSE` shows a neutral model labelled as gliding. Unavailable estimates show
-#' a neutral model labelled as unavailable. The default amplitude reference is the 95th percentile
+#' a neutral model and a dash in the frequency readout. The default amplitude reference is the 95th percentile
 #' of valid positive amplitudes over the full supplied deployment. Amplitude scales the configured
 #' maximum visual bend with saturation; it does not measure tail displacement or joint angle.
 #' Frequency estimates do not recover actual beat phase. Keep full deployment data and use
 #' `start`/`end` for reproducible comparisons between overlapping clips.
 #'
-#' The original rear camera alignment is retained, without an oblique azimuth. A display-only
-#' pitch-zero rotation compensates the camera elevation before projection so descents and ascents
+#' The default rear camera uses a display-only pitch-zero rotation to compensate
+#' for camera elevation before projection. Descents and ascents then
 #' show symmetric signed pitch cues. Physical body rotations use x forward, y right, z down, with
-#' positive pitch nose up and positive roll right side down. Heading remains a separate compass.
-#' Animated insets display the interpolated driving frequency as `TBF: X.XX Hz` below H/P/R with
-#' matching font size and weight, or `TBF: NA` during unavailable/gliding intervals.
+#' positive pitch nose up and positive roll right side down. In world view, heading turns the model
+#' clockwise around the world vertical, with zero towards north. World view uses the supplied heading
+#' reference. Verify that reference before comparing the model with a corrected track.
+#' Animated insets display the interpolated driving frequency below H/P/R. The
+#' label is `WBF` (wingbeat frequency) for manta and devil ray presets, `FSF`
+#' (flipper stroke frequency) for the turtle preset, and `TBF` (tailbeat
+#' frequency) by default. During unavailable or gliding intervals, the readout
+#' shows a dash after the same label. The motion input columns are the same
+#' for all models.
 #'
 #' [overlayModel()] validates custom geometry and optional per-vertex deformation weights before
 #' rendering. Geometry is prepared once and display scale stays fixed across frames. Custom meshes
@@ -269,6 +303,10 @@
 #' renderOverlayVideo(tag, "preview.mp4", start = t0, end = t0 + 15)
 #' renderOverlayVideo(tag, "banner.mp4", end = t0 + 15, dashboard = "ribbon",
 #'                    canvas.size = c(1920, 360))
+#'
+#' # Play 15 seconds of sensor data in about 7.5 seconds at 30 fps.
+#' renderOverlayVideo(tag, "preview-2x.mp4", start = t0, end = t0 + 15,
+#'                    overlay.fps = 30, playback.speed = 2)
 #'
 #' # With tail-beat estimates, inspect the animated model at 30 fps.
 #' renderOverlayVideo(tag, "motion.mp4", end = t0 + 15, dashboard = "focus",
@@ -316,6 +354,12 @@
 #'                    video = video_metadata$file[1],
 #'                    dashboard = "expanded",
 #'                    video.start = video_metadata$start[1])
+#'
+#' # Use a fixed oblique camera for a close-up and full attitude with or without footage.
+#' renderOverlayVideo(tracked[["PIN_CAM_01"]], "./overlay/PIN_CAM_01_world.mp4",
+#'                    start = t0, end = t0 + 15, dashboard = "expanded",
+#'                    metrics = c("pseudo_trajectory", "depth", "orientation"),
+#'                    orientation.view = "world", trajectory.view = overlayTrajectoryView())
 #' }
 #' @export
 
@@ -348,14 +392,25 @@ renderOverlayVideo <- function(data,
                                crf = 23,
                                overwrite = FALSE,
                                keep.temp = FALSE,
-                               verbose = "detailed") {
+                               verbose = "detailed",
+                               orientation.view = c("rear", "world"),
+                               trajectory.view = NULL,
+                               orientation.camera = c("fixed", "trajectory"),
+                               playback.speed = 1) {
 
   start.time <- Sys.time()
   lvl <- .verbosity(verbose)
   dashboard <- match.arg(dashboard)
   orientation <- match.arg(orientation)
+  orientation.view <- match.arg(orientation.view)
+  orientation.camera <- match.arg(orientation.camera)
   codec <- match.arg(codec)
   standalone <- is.null(video)
+  .assert_number(playback.speed, "playback.speed")
+  if (playback.speed <= 0) .abort("{.arg playback.speed} must be greater than zero.")
+  retimed <- playback.speed != 1
+  if (retimed && !standalone)
+    .abort("{.arg playback.speed} other than 1 requires a standalone render with {.code video = NULL}.")
   if (standalone) {
     if (!is.null(video.start))
       .abort("{.arg video.start} requires a source video. Use {.arg start} to select a sensor interval.")
@@ -411,9 +466,40 @@ renderOverlayVideo <- function(data,
   data <- data.table::copy(data.table::as.data.table(data))
   plan <- .resolveDashboardPlan(dashboard, metrics, orientation, orientation.model, candidates,
                                 depth.window, activity.window, metric.windows)
+  if (!is.null(trajectory.view)) {
+    if (!"pseudo_trajectory" %in% plan$metrics || (dashboard == "focus" && plan$metrics[1L] != "pseudo_trajectory"))
+      .abort("{.arg trajectory.view} requires a full {.val pseudo_trajectory} module.")
+    if (!inherits(trajectory.view, "nautilus_overlay_trajectory_view") || !is.list(trajectory.view))
+      .abort("{.arg trajectory.view} must be created with {.fn overlayTrajectoryView}.")
+    trajectory.view <- overlayTrajectoryView(trajectory.view$azimuth, trajectory.view$elevation,
+                                             trajectory.view$show.surface,
+                                             style = trajectory.view$style %||% "classic",
+                                             reference.depth = trajectory.view$reference.depth,
+                                             show.drop.line = trajectory.view$show.drop.line %||% TRUE,
+                                             show.depth.legend = trajectory.view$show.depth.legend %||% TRUE,
+                                             closing.sweep = trajectory.view$closing.sweep %||% 0,
+                                             closing.duration = trajectory.view$closing.duration %||% 2,
+                                             follow.heading = trajectory.view$follow.heading %||% FALSE,
+                                             show.cardinals = trajectory.view$show.cardinals %||% FALSE)
+    if (!standalone && trajectory.view$closing.sweep != 0)
+      .abort("{.arg closing.sweep} requires a standalone render with {.code video = NULL}.")
+    plan$trajectory.view <- trajectory.view
+  }
+  if (orientation.camera == "trajectory" && (orientation.view != "world" || is.null(trajectory.view)))
+    .abort(paste("{.code orientation.camera = \"trajectory\"} requires",
+                 "{.code orientation.view = \"world\"} and an explicit {.arg trajectory.view}."))
+  has.full.model <- "orientation" %in% plan$metrics &&
+    (dashboard != "focus" || plan$metrics[1L] == "orientation")
+  if (orientation.view == "world") {
+    if (!has.full.model)
+      .abort("World {.arg orientation.view} requires a full orientation model in a presentation dashboard.")
+    view <- if (is.null(trajectory.view)) overlayTrajectoryView() else trajectory.view
+    plan$world.camera <- .overlayWorldCamera(view$azimuth, view$elevation)
+  }
   plan$standalone <- standalone
   if (standalone) canvas.size <- .overlayCanvasSize(canvas.size, plan, candidates)
   need <- .dashboardColumns(dashboard, candidates, plan$metrics, orientation)
+  if (isTRUE(trajectory.view$follow.heading)) need <- union(need, "heading")
   miss <- setdiff(need, names(data))
   if (length(miss)) .abort(c("{.arg data} is missing {cli::qty(miss)}column{?s} required by the {.val {dashboard}} dashboard: {.val {miss}}.",
                              "i" = "Pass the output of {.fn processTagData} (general) or use {.fn reviewTagMapping} (validation)."))
@@ -422,8 +508,7 @@ renderOverlayVideo <- function(data,
   if (!nrow(data) || any(!is.finite(as.numeric(data$datetime))) ||
       any(diff(as.numeric(data$datetime)) <= 0))
     .abort("Sensor timestamps must be finite and unique; resolve duplicate timestamps before rendering.")
-  has.model <- dashboard %in% c("validation", "validation-compare") || "orientation" %in% plan$metrics
-  if (!is.null(motion) && (!has.model || (dashboard == "focus" && plan$metrics[1L] != "orientation")))
+  if (!is.null(motion) && !has.full.model)
     .abort("Schematic motion requires a full orientation model module in the dashboard.")
   max.angle <- if (inherits(motion, "nautilus_overlay_motion") && is.list(motion)) motion$max.angle else 0
   prepared.model <- .prepareOverlayModel(orientation.model, max.angle)
@@ -490,18 +575,33 @@ renderOverlayVideo <- function(data,
       .abort("The requested window must span a positive duration within the sensor record.")
     .abort("The requested window does not overlap the video/sensor coverage.")
   }
-  n_frames <- ceiling(clip_dur * overlay.fps)
-  if (!is.finite(n_frames) || n_frames > .Machine$integer.max)
+  sensor_fps <- overlay.fps / playback.speed
+  playback_frames <- max(1, ceiling(clip_dur * sensor_fps))
+  closing_frames <- if ((trajectory.view$closing.sweep %||% 0) != 0)
+    max(2, ceiling(trajectory.view$closing.duration * overlay.fps)) else 0
+  if (!is.finite(playback_frames + closing_frames) || playback_frames + closing_frames > .Machine$integer.max)
     .abort("Too many frames to render. Shorten the interval with {.arg start} and {.arg end}.")
   # POSIXct subtraction can round a fractional interval just above a frame boundary.
-  if (n_frames > 1 && clip_lo + (n_frames - 1) / overlay.fps >= clip_hi)
-    n_frames <- n_frames - 1
+  if (playback_frames > 1 && clip_lo + (playback_frames - 1) / sensor_fps >= clip_hi)
+    playback_frames <- playback_frames - 1
+  n_frames <- playback_frames + closing_frames
+  output_duration <- if (standalone) n_frames / overlay.fps else clip_dur
+  if (retimed) {
+    speed_label <- sprintf("%g", playback.speed)
+    if (speed_label == "1") speed_label <- sprintf("%.17g", playback.speed)
+    plan$playback.label <- paste0(speed_label, "\u00d7")
+  }
   placement <- if (standalone) "full canvas" else if (dashboard == "ribbon") "lower edge" else side
-  duration_label <- if (clip_dur < 1) sprintf("%.3g s", clip_dur) else .fmt_duration(clip_dur)
+  duration_label <- if (retimed || clip_dur < 1) sprintf("%.6g s", clip_dur) else .fmt_duration(clip_dur)
   .log_header(lvl, "renderOverlayVideo", "Rendering the sensor dashboard",
               bullets = c(paste("Source:", source_info),
                           sprintf("Clip: %s for %s (%s frames)", format(clip_lo, "%H:%M:%S"),
-                                  duration_label, format(n_frames, big.mark = ",", scientific = FALSE))),
+                                  duration_label, format(playback_frames, big.mark = ",", scientific = FALSE)),
+                          if (retimed) sprintf("Playback: %s, %.6g s output (%s frames)",
+                                               plan$playback.label, output_duration,
+                                               format(n_frames, big.mark = ",", scientific = FALSE)),
+                          if (closing_frames > 0) sprintf("Closing sweep: %g s (%d frames)",
+                                                         closing_frames / overlay.fps, closing_frames)),
               arrow = sprintf("Dashboard: %s \u00b7 %s \u00b7 %g fps \u00b7 %s",
                               dashboard, composition, overlay.fps, placement))
   if (standalone && is.null(start) && is.null(end) && n_frames > 3600)
@@ -512,19 +612,51 @@ renderOverlayVideo <- function(data,
   # subset sensor data to the clip plus window padding (so per-frame lookups stay cheap)
   pad <- max(c(depth.window, activity.window, unname(plan$windows)), na.rm = TRUE)
   clip <- data[datetime >= clip_lo - pad & datetime <= clip_hi + pad]
-  context <- .prepareOverlayContext(clip, plan)
+  context <- .prepareOverlayContext(clip, plan, limits = c(clip_lo, clip_hi))
   clip <- context$clip
 
   # Prepare the dashboard clock and interpolated orientation/motion before drawing.
-  frame_times <- clip_lo + (seq_len(n_frames) - 1) / overlay.fps
+  frame_times <- if (retimed) seq(clip_lo, clip_hi, length.out = playback_frames) else
+    clip_lo + (seq_len(playback_frames) - 1) / overlay.fps
+  camera_angles <- NULL
+  if (closing_frames > 0) {
+    if (!isTRUE(context$trajectory$available))
+      .abort("The closing sweep requires a pseudo-trajectory within the rendered interval.")
+    frame_times <- c(frame_times, clip_hi)
+    progress <- seq(0, 1, length.out = closing_frames)
+    camera_angles <- c(rep(NA_real_, playback_frames),
+                       trajectory.view$azimuth + trajectory.view$closing.sweep * progress^2 * (3 - 2 * progress))
+  }
   # Full deployment integration preserves phase when start/end or plot windows change.
   pitch.cols <- unique(c("pitch", candidates$pitch))
   roll.cols <- unique(c("roll", candidates$roll))
   frame.state <- .prepareOverlayFrameState(data, frame_times, motion, max.sensor.gap,
                                            pitch.cols, roll.cols)
-  .checkOverlayMotionRate(frame.state, overlay.fps, if (standalone) NULL else v_fps)
+  if (isTRUE(trajectory.view$follow.heading)) {
+    if (!isTRUE(context$trajectory$available))
+      .abort("The heading-following camera requires a pseudo-trajectory within the rendered interval.")
+    heading <- frame.state$frames$heading
+    valid <- which(is.finite(heading))
+    if (!length(valid)) .abort("{.arg follow.heading} requires finite heading data during playback.")
+    # Carry the last tracked angle through missing heading frames.
+    camera_angles <- c(trajectory.view$azimuth, (heading[valid] + 180) %% 360)[
+      findInterval(seq_along(heading), valid) + 1L]
+  }
+  .checkOverlayMotionRate(frame.state, sensor_fps, if (standalone) NULL else v_fps)
 
   theme <- .overlayTheme(composition, background.alpha)
+  draw.frame <- function(i) {
+    j <- min(i, length(frame_times))
+    if (!is.null(camera_angles) && is.finite(camera_angles[i])) {
+      camera <- .overlayWorldCamera(camera_angles[i], trajectory.view$elevation)
+      context$trajectory <- .projectObliqueTrajectory(context$trajectory, camera)
+      if (orientation.camera == "trajectory") plan$world.camera <- camera
+    }
+    fd <- .overlayFrameData(frame.state, j, data)
+    .drawPreparedOverlayDashboard(fd, clip, frame_times[j], depth.window, activity.window,
+                                  theme, caption, candidates, plan, context, prepared.model, motion)
+    .log_progress_step(frame_pb)
+  }
   if (!standalone) {
     ps <- max(14L, round(min(panel_w, panel_h) / 30))
   } else if (dashboard == "ribbon") {
@@ -550,14 +682,7 @@ renderOverlayVideo <- function(data,
     dashboard_artifact <- tempfile("nautilus-dashboard-", fileext = ".mp4")
     if (!keep.temp) on.exit(unlink(dashboard_artifact, expand = FALSE), add = TRUE)
     tryCatch(av::av_capture_graphics(
-      expr = {
-        for (i in seq_len(n_frames)) {
-          fd <- .overlayFrameData(frame.state, i, data)
-          .drawPreparedOverlayDashboard(fd, clip, frame_times[i], depth.window, activity.window,
-                                        theme, caption, candidates, plan, context, prepared.model, motion)
-          .log_progress_step(frame_pb)
-        }
-      },
+      expr = for (i in seq_len(n_frames)) draw.frame(i),
       output = dashboard_artifact, width = panel_w, height = panel_h,
       framerate = overlay.fps, verbose = FALSE, pointsize = ps),
       finally = .log_progress_done(frame_pb))
@@ -576,12 +701,7 @@ renderOverlayVideo <- function(data,
     do.call(grDevices::png, png_args)
     dashboard_device <- grDevices::dev.cur()
     tryCatch({
-      for (i in seq_len(n_frames)) {
-        fd <- .overlayFrameData(frame.state, i, data)
-        .drawPreparedOverlayDashboard(fd, clip, frame_times[i], depth.window, activity.window,
-                                      theme, caption, candidates, plan, context, prepared.model, motion)
-        .log_progress_step(frame_pb)
-      }
+      for (i in seq_len(n_frames)) draw.frame(i)
     }, finally = {
       grDevices::dev.off(dashboard_device)
       .log_progress_done(frame_pb)
@@ -616,7 +736,7 @@ renderOverlayVideo <- function(data,
     quality <- if (endsWith(enc, "_videotoolbox")) c("-q:v", "60") else c("-crf", as.character(crf))
     args <- c(input_args, "-c:v", enc, quality, tag_arg, "-pix_fmt", "yuv420p",
               "-movflags", "+faststart", destination)
-    result <- .runFfmpegWithProgress(ffmpeg, args, clip_dur, lvl)
+    result <- .runFfmpegWithProgress(ffmpeg, args, output_duration, lvl)
     if (isTRUE(result$status == 0L) && isTRUE(file.size(destination) > 0)) break
     reason <- if (nzchar(result$stderr)) result$stderr else "FFmpeg produced no stderr."
     if (isTRUE(result$status == 0L))
