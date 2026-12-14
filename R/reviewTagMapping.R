@@ -57,7 +57,7 @@
 #'   see Details for the scope of the candidate display.
 #' @param side Dashboard position beside the source video: \code{"right"} (default) or
 #'   \code{"left"}. Passed to [renderOverlayVideo()].
-#' @param overlay.fps Positive dashboard update rate, in frames per second, passed to
+#' @param dashboard.fps Positive dashboard update rate, in frames per second, passed to
 #'   [renderOverlayVideo()]. Default \code{5}; independent of the source-video frame rate.
 #' @param codec Output codec family: \code{"hevc"} (default) or \code{"h264"}, passed to
 #'   [renderOverlayVideo()]. HEVC generally produces smaller files; H.264 has broader playback
@@ -220,7 +220,7 @@ reviewTagMapping <- function(data,
                              clips.per.deployment = 3,
                              max.candidates = 3,
                              side = "right",
-                             overlay.fps = 5,
+                             dashboard.fps = 5,
                              codec = c("hevc", "h264"),
                              id.col = "ID",
                              datetime.col = "datetime",
@@ -276,7 +276,7 @@ reviewTagMapping <- function(data,
       .reviewOneDeployment(id = id, reason = reason, priority = prio, r = r, mapping = mapping,
                            video.metadata = video.metadata, configs = configs, output.dir = output.dir,
                            types = types, n = n, window = window, clips.per.deployment = clips.per.deployment,
-                           max.candidates = max.candidates, side = side, overlay.fps = overlay.fps, codec = codec,
+                           max.candidates = max.candidates, side = side, dashboard.fps = dashboard.fps, codec = codec,
                            id.col = id.col, datetime.col = datetime.col),
       error = function(e) .reviewOut(.manifestRow(id, reason, prio, "error", status = "render_failed")))
     manifest[[qi]] <- res$rows

@@ -79,7 +79,8 @@ test_that("the production catalog is explicit and keeps every mesh within budget
   expect_false("phase" %in% names(catalog))
   expect_true(all(catalog$triangles >= 200 & catalog$triangles <= 700))
   expect_true(all(catalog$vertices < 5000))
-  expect_equal(catalog$motion, c(rep("lateral", 4), rep("flippers", 3), rep("vertical", 2), rep("lateral", 2)))
+  expect_equal(catalog$deformation, c(rep("lateral", 4), rep("flippers", 3), rep("vertical", 2), rep("lateral", 2)))
+  expect_identical(catalog$beat.label, c(rep("TBF", 4), "WBF", "WBF", "FSF", rep("TBF", 4)))
   for (id in c("shark", "cetacean", "fish", "billfish", "unknown"))
     expect_error(overlaySpeciesModel(id), "must be one of")
   expect_error(overlaySpeciesModel(c("blue_shark", "manta")), "must be one of")
@@ -91,7 +92,7 @@ test_that("the production registry resolves the approved catalog without mutatin
   expect_identical(names(nautilus:::.orientationModelRegistry()),ids)
   expect_identical(formals(renderOverlayVideo)$orientation.model,"blue_shark")
   expect_null(formals(renderOverlayVideo)$motion)
-  expect_null(formals(renderOverlayVideo)$animate)
+  expect_null(formals(renderOverlayVideo)$metric.windows)
   for(i in seq_along(ids)) {
     m <- nautilus:::.prepareOverlayModel(ids[i],20)
     expect_identical(m,nautilus:::.prepareOverlayModel(before[[i]],20))
@@ -333,8 +334,7 @@ test_that("production models use the shared frame-state and dashboard pipeline",
     state <- nautilus:::.prepareOverlayFrameState(d, times, motion)
     expect_identical(state$frames, baseline$frames)
     fd <- nautilus:::.overlayFrameData(state, 4, d)
-    expect_no_error(nautilus:::.drawPreparedOverlayDashboard(fd, context$clip, fd$datetime,
-      300, 30, nautilus:::.overlayTheme(), NULL, NULL, plan, context, model, motion))
+    expect_no_error(nautilus:::.drawPreparedOverlayDashboard(fd, context$clip, fd$datetime, nautilus:::.overlayTheme(), NULL, NULL, plan, context, model, motion))
   }
 })
 
@@ -350,7 +350,7 @@ test_that("the production entry point accepts each production species name and m
   captured <- list()
   testthat::local_mocked_bindings(
     .ffmpegBin = function() "ffmpeg", .ffmpegVideoEncoders = function(ffmpeg) "libx265",
-    .drawPreparedOverlayDashboard = function(fd, clip, current.time, depth.window, activity.window,
+    .drawPreparedOverlayDashboard = function(fd, clip, current.time,
                                              theme, caption, candidates, plan, context, model, motion) {
       captured[[length(captured) + 1L]] <<- list(id = model$metadata$id,
         type = model$rig$type, time = fd$datetime, phase = fd$.motion.phase)
@@ -366,8 +366,8 @@ test_that("the production entry point accepts each production species name and m
   for (i in seq_along(ids)) {
     captured <- list()
     expect_no_warning(renderOverlayVideo(d, outputs[i], video = source, video.start = t0,
-      overlay.fps = 20, orientation.model = if(i %% 2L) ids[i] else overlaySpeciesModel(ids[i]),
-      animate = TRUE, verbose = FALSE))
+      dashboard.fps = 20, orientation.model = if(i %% 2L) ids[i] else overlaySpeciesModel(ids[i]),
+      motion = overlayMotionControl(), verbose = FALSE))
     expect_length(captured, 20)
     expect_true(all(vapply(captured, function(x) identical(x$id, ids[i]), logical(1))))
     elapsed <- as.numeric(difftime(captured[[20]]$time, t0, units = "secs"))

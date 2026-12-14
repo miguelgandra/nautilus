@@ -262,7 +262,7 @@ To preview the first 15 seconds of one processed deployment, use
 Supply `video` and `video.start` to synchronise the dashboard with a camera recording.
 The renderer uses the species catalog, defaulting to `"blue_shark"`.
 Select a species directly with `orientation.model = "whale_shark"`;
-`overlaySpeciesCatalog()` lists all 11 choices. Add `animate = TRUE` to use the
+`overlaySpeciesCatalog()` lists all 11 choices. Add `motion = overlayMotionControl()` to use the
 selected model's motion profile. See the [species model guide](inst/examples/model-library.md).
 The implementation groups shared 3D logic in
 [`utils-3d-engine.R`](R/utils-3d-engine.R), and species definitions and numerical

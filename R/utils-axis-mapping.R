@@ -1243,7 +1243,7 @@
 #' @keywords internal
 #' @noRd
 .reviewOneDeployment <- function(id, reason, priority, r, mapping, video.metadata, configs, output.dir,
-                                 types, n, window, clips.per.deployment, max.candidates, side, overlay.fps, codec,
+                                 types, n, window, clips.per.deployment, max.candidates, side, dashboard.fps, codec,
                                  id.col, datetime.col) {
   # footage FIRST (cheap): skip the expensive load + orientation for deployments with no video at all
   vmi <- video.metadata[as.character(video.metadata$ID) == id, , drop = FALSE]
@@ -1319,7 +1319,7 @@
       renderOverlayVideo(data = render_data, output = out, video = clip$file, dashboard = plan$dashboard,
                          video.start = clip$start, start = seg$start, end = seg$end,
                          caption = caption, candidates = render_candidates,
-                         side = side, overlay.fps = overlay.fps, codec = codec, verbose = FALSE)
+                         side = side, dashboard.fps = dashboard.fps, codec = codec, verbose = FALSE)
       TRUE
     }, error = function(e) FALSE)
     status <- if (ok && file.exists(out)) "rendered" else "render_failed"

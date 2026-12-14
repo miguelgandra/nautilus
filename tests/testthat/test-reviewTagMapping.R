@@ -230,7 +230,7 @@ test_that("end-to-end: an unanalysed deployment yields a single-path review shee
   review <- suppressWarnings(suppressMessages(
     reviewTagMapping(data = list(SYN = raw), mapping = list(D_clean = .mapping$D_clean),
                      video.metadata = vm, output.dir = out, types = c("roll", "dive"),
-                     n = 2, window = 10, clips.per.deployment = 1, overlay.fps = 5, verbose = FALSE)))
+                     n = 2, window = 10, clips.per.deployment = 1, dashboard.fps = 5, verbose = FALSE)))
 
   expect_s3_class(review, "nautilus_review")
   expect_equal(review$review_reason[review$id == "SYN"], "unanalysed")
@@ -269,7 +269,7 @@ test_that("end-to-end: a conflict renders a labelled Documented-vs-Proposed comp
   review <- suppressWarnings(suppressMessages(
     reviewTagMapping(data = list(REF = raw), mapping = list(REF = refl), configs = .cfg,
                      video.metadata = vm, output.dir = out, types = c("roll", "dive"),
-                     n = 2, window = 10, clips.per.deployment = 1, overlay.fps = 5, verbose = FALSE)))
+                     n = 2, window = 10, clips.per.deployment = 1, dashboard.fps = 5, verbose = FALSE)))
 
   expect_s3_class(review, "nautilus_review")
   expect_equal(review$review_reason[review$id == "REF"], "conflict")

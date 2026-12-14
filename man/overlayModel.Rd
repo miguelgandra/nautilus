@@ -8,10 +8,11 @@ overlayModel(
   vertices,
   faces,
   part = NULL,
-  motion = c("none", "lateral", "vertical", "flippers"),
+  deformation = c("none", "lateral", "vertical", "flippers"),
   weights = NULL,
   pivot = c(0, 0, 0),
-  name = "custom"
+  name = "custom",
+  beat.label = "TBF"
 )
 }
 \arguments{
@@ -25,7 +26,7 @@ Use consistent winding; self-intersecting meshes are outside this schematic rend
 \item{part}{Optional character vector, one label per face. \code{"fin"} receives a darker
 outline; other labels receive body styling. Default \code{NULL} uses \code{"body"}.}
 
-\item{motion}{Optional deformation profile: \code{"none"} (default), \code{"lateral"},
+\item{deformation}{Optional deformation profile: \code{"none"} (default), \code{"lateral"},
 \code{"vertical"}, or \code{"flippers"}. Lateral/vertical profiles bend around the local
 z/y axis. Flippers rotate around x with opposite rotation signs on the two sides.}
 
@@ -38,6 +39,8 @@ its rotation and phase delay. Supply weights explicitly to identify moving geome
 left side. Flipper models must be centred on y = 0.}
 
 \item{name}{Non-empty model name used for identification.}
+
+\item{beat.label}{Non-empty label for the animated frequency readout. Defaults to \code{"TBF"}.}
 }
 \value{
 A validated \code{nautilus_overlay_model} object. Pass it as

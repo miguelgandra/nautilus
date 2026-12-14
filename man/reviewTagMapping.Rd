@@ -19,7 +19,7 @@ reviewTagMapping(
   clips.per.deployment = 3,
   max.candidates = 3,
   side = "right",
-  overlay.fps = 5,
+  dashboard.fps = 5,
   codec = c("hevc", "h264"),
   id.col = "ID",
   datetime.col = "datetime",
@@ -83,7 +83,7 @@ see Details for the scope of the candidate display.}
 \item{side}{Dashboard position beside the source video: \code{"right"} (default) or
 \code{"left"}. Passed to \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}.}
 
-\item{overlay.fps}{Positive dashboard update rate, in frames per second, passed to
+\item{dashboard.fps}{Positive dashboard update rate, in frames per second, passed to
 \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}. Default \code{5}; independent of the source-video frame rate.}
 
 \item{codec}{Output codec family: \code{"hevc"} (default) or \code{"h264"}, passed to

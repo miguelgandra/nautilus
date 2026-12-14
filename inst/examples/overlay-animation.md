@@ -17,7 +17,7 @@ retired without aliases. See [the species guide](model-library.md).
 renderOverlayVideo(tag, "/path/to/whale-shark.mp4", video = video,
   video.start = camera_start, start = clip_start, end = clip_end,
   orientation.model = overlaySpeciesModel("whale_shark"),
-  animate = TRUE, overlay.fps = 20)
+  motion = overlayMotionControl(), dashboard.fps = 20)
 ```
 
 ## Preview motion without footage
@@ -30,7 +30,7 @@ enabled. Use `canvas.size = c(1920, 1080)` for a larger frame.
 tag <- processed[["deployment_id"]]
 t0 <- min(tag$datetime)
 renderOverlayVideo(tag, "motion.mp4", start = t0, end = t0 + 15,
-  dashboard = "focus", metrics = "orientation", animate = TRUE)
+  dashboard = "focus", metrics = "orientation", motion = overlayMotionControl())
 ```
 
 ## Render a short interval with footage
@@ -53,7 +53,7 @@ clip_end <- clip_start + 15
 renderOverlayVideo(
   tag, "/path/to/rigid.mp4", video = video,
   video.start = video_start, start = clip_start, end = clip_end,
-  orientation.model = "blue_shark", overlay.fps = 30, codec = "h264"
+  orientation.model = "blue_shark", dashboard.fps = 30, codec = "h264"
 )
 
 # The same preparation with estimated-frequency schematic motion.
@@ -66,7 +66,7 @@ renderOverlayVideo(
 )
 ```
 
-When motion is enabled, the default `overlay.fps = NULL` uses the source video rate.
+When motion is enabled, the default `dashboard.fps = NULL` uses the source video rate.
 Otherwise it uses 5 fps. Use matching explicit rates for a controlled comparison.
 The full dashboard currently redraws at that rate. Higher rates therefore take
 longer and transparent composition can produce many temporary PNGs.
@@ -81,17 +81,18 @@ oblique azimuth. A display-only pitch-zero rotation compensates the camera's
 elevation before projection, preserving signed pitch cues without changing sensor
 values or physical body rotations. Animated insets show `TBF: X.XX Hz` below H/P/R
 using the interpolated frequency that drives the current pose, with matching font
-size and weight. Unavailable or explicitly gliding intervals show `TBF: NA`.
+size and weight. The label is `WBF` for manta and devil rays, `FSF` for turtles, and `TBF` by default.
+Unavailable or explicitly gliding intervals show a dash.
 The routine motion/backend annotation is omitted to keep the inset clear.
 
-`animate = TRUE` is a shortcut for enabling the default motion control. It also
-works alongside a custom `motion = overlayMotionControl(...)`. `animate = FALSE`
-disables motion; omitting `animate` keeps the existing `motion` behaviour.
+`motion = overlayMotionControl()` enables motion with the default settings.
+Omit `motion` for a rigid model. Supply arguments to the control to change the
+frequency estimator or visual deformation.
 
 ## Frequency, amplitude and missing estimates
 
 `method = "auto"` chooses one backend for the entire supplied deployment, preferring
-peaks with finite positive frequencies and otherwise using wavelet. Frequency and
+a complete peaks pair with supported estimates and otherwise using wavelet when available. Frequency and
 amplitude always come from that same backend. Use `method = "wavelet"` for an
 explicit comparison. The renderer does not combine methods or resolve disagreement.
 
@@ -105,9 +106,8 @@ from sensor amplitude to anatomical angle or tail displacement.
 Phase is the integral of the estimated frequency. It is not measured beat phase.
 Keep the full deployment as `data` and restrict the render with `start`/`end` to
 retain the same phase and amplitude reference across overlapping clips. Missing
-frequency/amplitude and sensor intervals longer than `max.sensor.gap` (default one
-second) break a motion segment. The model becomes neutral and is labelled as
-unavailable; the next valid segment restarts at `phase.offset`. Only an explicit
+frequency or amplitude and intervals longer than three nominal sampling steps
+break a motion segment. The model becomes neutral and the readout shows a dash; the next valid segment restarts at `phase.offset`. Only an explicit
 `tbf_swimming = FALSE` is labelled as gliding. Unknown classification is allowed.
 
 Motion is disabled in validation dashboards so it cannot obscure the axis cue.
@@ -138,7 +138,7 @@ custom <- overlayModel(vertices, faces, name = "custom silhouette")
 # Replace its geometry and weights with an appropriate species-specific schematic.
 custom_moving <- overlayModel(
   vertices, faces, name = "custom lateral schematic",
-  motion = "lateral", weights = c(0, 1, 1, .5), pivot = c(0, 0, 0)
+  deformation = "lateral", weights = c(0, 1, 1, .5), pivot = c(0, 0, 0)
 )
 
 # Pass either object as orientation.model to renderOverlayVideo().

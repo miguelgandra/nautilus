@@ -2,24 +2,26 @@
 
 ## Video rendering
 
-* `renderOverlayVideo()` gains an opt-in world orientation view driven by heading,
-  pitch and roll. `overlayTrajectoryView()` adds a fixed oblique camera for a close-up
-  of a reconstructed path. The controls work with standalone and footage dashboards.
-  Its opt-in depth style colors the completed trail and adds a solid preview and
-  gridded depth reference. The drop line and depth legend can be hidden, and
-  standalone renders can end with an azimuth sweep of the completed trail.
-  The trajectory camera can also follow the animal's heading during playback,
-  and the depth grid can show cardinal labels that turn with the plane.
-  Use `orientation.camera = "trajectory"` to share a moving trajectory camera
-  with the world orientation panel.
-  The motion readout uses `WBF` for manta and devil rays and `FSF` for sea turtles,
-  with `TBF` as the default.
+* `renderOverlayVideo()` adds configurable world and trajectory views through
+  `overlayCameraControl()` and `overlayTrajectoryControl()`. Fixed model
+  cameras can be configured independently, and heading-following cameras can
+  be shared across panels. The oblique trajectory supports a reference grid
+  and footprint independently of `color.by`, which accepts any numeric sensor
+  column. Use `orientation.display` to choose the model or dials.
+* Configure schematic animation with `motion = overlayMotionControl()`. The
+  model catalog exposes the deformation and beat label, and custom models
+  accept `deformation` and `beat.label`. The presets use WBF for manta and
+  devil rays, FSF for turtles, and TBF elsewhere.
+* Use `metric.windows` for total centered durations in sensor seconds, as a
+  single duration or named overrides. Traces, trajectory segments and
+  animation break across gaps based on the deployment cadence. Both speed
+  modes use the same exclusive end time for sensor playback.
 
 * `renderOverlayVideo(data, output, video = NULL, ...)` renders a silent sensor
   dashboard on black. **The positional argument order has changed.** Move the
   deployment and destination first and supply footage with `video = path`.
   Standalone renders default to 1280 x 720 (1280 x 240 for a ribbon). Set
-  `canvas.size` to change the dimensions and `overlay.fps` to change the frame rate.
+  `canvas.size` to change the dimensions and `dashboard.fps` to change the frame rate.
   Use `start` and `end` for a short preview. Unbounded sensor renders above 3,600
   frames log a reminder before drawing.
 
@@ -30,7 +32,7 @@
 * `renderOverlayVideo()` now passes filenames and filter graphs directly to FFmpeg
   on Windows, macOS and Linux. Video rendering requires the suggested package
   `processx` (>= 3.5.3) and rendering with footage also requires `av`. Failed
-  encodes report FFmpeg's diagnostic output. Use `keep.temp = TRUE` and
+  encodes report FFmpeg's diagnostic output. Set `options(nautilus.render.keep.temp = TRUE)` and use
   `verbose = "detailed"` to replay the printed
   command against the retained dashboard files.
 
@@ -360,11 +362,11 @@ magnetometer and gyroscope), with optional integration of onboard camera video.
   and signed vertical velocity have dedicated displays with clip-stable scales; the pseudo-trajectory is
   projected and bounded once per clip rather than recomputed with a moving camera every frame.
 * `renderOverlayVideo()` now prepares model geometry and interpolated orientation once per render,
-  with symmetric positive/negative pitch cues in the original rear view. Optional `animate = TRUE`
-  (or `motion = overlayMotionControl(...)`) adds schematic tail/flipper motion and a matching TBF
-  readout. `overlayModel()` supplies validated custom triangle geometry and motion weights. Models
-  remain rigid by default; the existing positional arguments are preserved. `overlay.fps = NULL`
-  uses 5 fps for rigid models and the source rate for animation. Existing outputs now require
+  with symmetric positive/negative pitch cues in the original rear view. Optional schematic
+  tail and flipper motion uses frequency and amplitude estimates. `overlayModel()` supplies
+  validated custom triangle geometry and deformation weights. Models remain rigid by default.
+  The default dashboard frame rate
+  is 5 fps for rigid models and the source rate for animation with footage. Existing outputs now require
   `overwrite = TRUE`; the source video cannot be overwritten. The experimental entry point has been
   consolidated into the production function.
 

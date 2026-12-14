@@ -45,9 +45,11 @@ test_that("custom models validate geometry, topology, weights and coordinate sca
   expect_error(overlayModel(m$vertices, list(1:4)), "triangles")
   expect_error(overlayModel(rbind(c(0, 0, 0), c(1, 0, 0), c(2, 0, 0)), rbind(1:3)), "degenerate")
   expect_error(.overlay_tetrahedron(part = "body"), "per face")
-  expect_error(.overlay_tetrahedron(motion = "lateral"), "weights")
-  expect_error(.overlay_tetrahedron(motion = "lateral", weights = rep(0, 4)), "positive")
-  expect_error(.overlay_tetrahedron(motion = "lateral", weights = c(0, 0, 1, 2)), "between zero and one")
+  expect_error(.overlay_tetrahedron(deformation = "lateral"), "weights")
+  expect_error(.overlay_tetrahedron(beat.label = ""), "beat.label")
+  expect_identical(.overlay_tetrahedron(beat.label = "WBF")$metadata$beat.label, "WBF")
+  expect_error(.overlay_tetrahedron(deformation = "lateral", weights = rep(0, 4)), "positive")
+  expect_error(.overlay_tetrahedron(deformation = "lateral", weights = c(0, 0, 1, 2)), "between zero and one")
   expect_error(.overlay_tetrahedron(pivot = c(0, NA, 0)), "pivot")
   expect_error(.overlay_tetrahedron(name = ""), "empty")
   expect_error(overlayModel(matrix(1, 5001, 3), rbind(1:3)), "5000")
@@ -69,7 +71,7 @@ test_that("deformation fixes zero-weight vertices and respects fixed display bou
     }
     expect_false(isTRUE(all.equal(nautilus:::.deformOverlayModel(m, pi/2, 1, 30, 0), rest)))
   }
-  custom <- .overlay_tetrahedron(motion = "lateral", weights = c(0, 1, 1, .5), pivot = c(0, 0, 0))
+  custom <- .overlay_tetrahedron(deformation = "lateral", weights = c(0, 1, 1, .5), pivot = c(0, 0, 0))
   custom <- nautilus:::.prepareOverlayModel(custom, 20)
   expect_false(isTRUE(all.equal(nautilus:::.deformOverlayModel(custom, pi/2, 1, 20, 0), custom$vertices)))
 })
@@ -263,10 +265,16 @@ test_that("motion distinguishes missing data, zero amplitude and explicit glidin
 test_that("sensor gaps stop interpolation and phase, including at the gap edges", {
   d <- .overlay_fixture(t = c(0, 1, 5, 6))
   at <- d$datetime[1] + c(0, .5, 1, 2, 4, 5, 5.5, 6, 7)
-  state <- nautilus:::.prepareOverlayFrameState(d, at, .overlay_motion(d), max.gap = 1)
+  state <- nautilus:::.prepareOverlayFrameState(d, at, .overlay_motion(d))
   expect_true(all(is.na(state$frames$pitch[c(4, 5, 9)])))
   expect_equal(state$frames$.motion.status[c(4, 5, 9)], rep("unavailable", 3))
   expect_equal(state$frames$.motion.phase[c(1, 6)], c(0, 0))
+  expect_true(is.na(nautilus:::.overlayFrameData(state, 4L, d)$depth))
+  slow <- .overlay_fixture(t = c(0, 2, 4, 6))
+  at <- slow$datetime[1] + 1
+  expect_true(is.finite(nautilus:::.prepareOverlayFrameState(slow, at)$frames$pitch))
+  short <- .overlay_fixture(t = c(0, 0.05, 10))
+  expect_true(is.na(nautilus:::.prepareOverlayFrameState(short, short$datetime[1] + 1)$frames$pitch))
   expect_equal(state$frames$.motion.phase[c(3, 8)], c(2*pi, 2*pi))
 })
 
@@ -297,6 +305,9 @@ test_that("backend selection is explicit, paired and stable across clip boundari
   state <- nautilus:::.prepareOverlayFrameState(d, d$datetime, control)
   expect_equal(state$frames$.motion.strength, rep(.8, nrow(d)))
   expect_equal(.overlay_motion(d)$method, "peaks")
+  incomplete <- data.table::copy(d)
+  incomplete$tbf_amplitude_peaks <- NULL
+  expect_equal(.overlay_motion(incomplete)$method, "wavelet")
   d$tbf_hz_peaks[] <- NA_real_
   expect_equal(.overlay_motion(d)$method, "wavelet")
   d$tbf_hz_wavelet[] <- NA_real_
@@ -332,14 +343,14 @@ test_that("prepared dashboards draw without media encoding for every existing la
     metrics <- if (dashboard == "ribbon") c("orientation", "depth") else c("orientation", "depth", "vedba")
     plan <- nautilus:::.resolveDashboardPlan(dashboard, metrics)
     context <- nautilus:::.prepareOverlayContext(d, plan)
-    expect_no_error(nautilus:::.drawPreparedOverlayDashboard(fd, context$clip, fd$datetime, 300, 30,
+    expect_no_error(nautilus:::.drawPreparedOverlayDashboard(fd, context$clip, fd$datetime,
       nautilus:::.overlayTheme(composition), NULL, NULL, plan, context, model, motion))
   }
   candidates <- data.frame(label = c("A", "B"), pitch = c("pitch", "pitch"), roll = c("roll", "roll"))
   for (dashboard in c("validation", "validation-compare")) {
-    plan <- nautilus:::.resolveDashboardPlan(dashboard, candidates = candidates)
+    plan <- nautilus:::.resolveDashboardPlan(dashboard)
     context <- nautilus:::.prepareOverlayContext(d, plan)
-    expect_no_error(nautilus:::.drawPreparedOverlayDashboard(fd, d, fd$datetime, 300, 30,
+    expect_no_error(nautilus:::.drawPreparedOverlayDashboard(fd, d, fd$datetime,
       nautilus:::.overlayTheme(), NULL, candidates, plan, context, model, NULL))
   }
   for (name in overlaySpeciesCatalog()$model)
@@ -388,12 +399,12 @@ test_that("production orchestration prepares once and controls motion in both co
   draws <- list()
   preview <- withr::local_tempfile(fileext = ".mp4")
   expect_no_warning(renderOverlayVideo(d, preview, start = d$datetime[1] + 1,
-    end = d$datetime[1] + 2, animate = TRUE, verbose = FALSE))
+    end = d$datetime[1] + 2, motion = overlayMotionControl(), verbose = FALSE))
   expect_identical(draws, footage.frames)
   expect_equal(rates, 30) # Only beside mode uses av_capture_graphics.
   expect_warning(renderOverlayVideo(d, preview, video = source, video.start = d$datetime[1],
     canvas.size = c(320, 240), overwrite = TRUE, verbose = FALSE), "canvas.size")
-  run.alias <- function(...) {
+  render.frames <- function(...) {
     output <- tempfile(fileext = ".mp4")
     on.exit(unlink(output), add = TRUE)
     draws <<- list()
@@ -401,19 +412,19 @@ test_that("production orchestration prepares once and controls motion in both co
       start = d$datetime[1] + 1, end = d$datetime[1] + 2, verbose = FALSE, ...)
     draws
   }
-  animated <- run.alias(animate = TRUE)
+  animated <- render.frames(motion = overlayMotionControl())
   expect_length(animated, 30)
   expect_true(all(vapply(animated, function(fd) fd$.motion.status == "estimated", logical(1))))
-  configured <- run.alias(animate = TRUE, motion = overlayMotionControl(phase.offset = .7))
+  configured <- render.frames(motion = list(phase.offset = .7))
   expect_equal(configured[[1]]$.motion.phase, 2*pi + .7)
-  rigid <- run.alias(animate = FALSE, motion = overlayMotionControl())
+  rigid <- render.frames()
   expect_length(rigid, 5)
   expect_true(all(vapply(rigid, function(fd) fd$.motion.status == "disabled", logical(1))))
-  expect_error(run.alias(animate = "yes"), "animate")
+  expect_error(render.frames(motion = list(typo = TRUE)), "unknown field")
   expect_error(renderOverlayVideo(d, outputs[1], video = source), "already exists")
   expect_error(renderOverlayVideo(d, source, video = source, overwrite = TRUE), "differ from the source")
   expect_error(renderOverlayVideo(d, tempfile(fileext = ".mp4"), video = source,
     dashboard = "validation", motion = overlayMotionControl()), "axis-validation")
   expect_error(renderOverlayVideo(d, tempfile(fileext = ".mp4"), video = source,
-    orientation = "dials", motion = overlayMotionControl()), "full orientation")
+    orientation.display = "dials", motion = overlayMotionControl()), "full orientation")
 })

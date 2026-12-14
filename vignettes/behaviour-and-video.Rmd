@@ -286,10 +286,13 @@ renderOverlayVideo(tag1, "ribbon.mp4", end = t0 + 15, dashboard = "ribbon")
 ```
 
 Standalone video is silent. Its frame rate defaults to 5 fps, or 30 fps with schematic
-motion. Set `overlay.fps` to override it. Without bounds, rendering spans the sensor
+motion. Set `dashboard.fps` to override it. Without bounds, rendering spans the sensor
 record. Each dashboard frame uses a temporary PNG, so use a short interval for a preview.
 To inspect the model alone, set `dashboard = "focus"` and `metrics = "orientation"`.
-Add `animate = TRUE` after calculating tail-beat frequency and amplitude.
+Add `motion = overlayMotionControl()` after calculating tail-beat frequency and amplitude.
+Use `playback.speed = 2` for double-speed standalone playback. The speed appears beside
+the UTC clock. Set `metric.windows = 60` for centered 60-second windows in all displayed
+traces, or use a named vector such as `c(depth = 120, vedba = 30)`.
 
 To see the sensors and the footage together, `renderOverlayVideo()` composites a live,
 time-synchronised sensor dashboard beside the video. The default orientation module combines a
@@ -317,7 +320,7 @@ renderOverlayVideo(
 )
 ```
 
-Set `orientation = "dials"` to replace the combined model with separate heading, pitch, and roll
+Set `orientation.display = "dials"` to replace the combined model with separate heading, pitch, and roll
 dials. Set `orientation.model` to a species such as `"blue_shark"`, `"dolphin"`, `"turtle"` or
 `"manta"`. See `overlaySpeciesCatalog()` for the available models and motion profiles.
 With footage the `"ribbon"` preset requires `composition = "overlay"` and places time-series
@@ -327,13 +330,30 @@ fixed-camera 3-D pseudo-trajectory whose past path, future context, surface proj
 and vertical exaggeration are explicit; gaps in the sensor record are not joined by false straight-line
 segments.
 
+Use `overlayTrajectoryControl()` for an oblique view once the track has been reconstructed.
+Its reference grid and trail work independently of the color mapping.
+
+```{r overlay-track-view}
+tracked_tag <- reconstructTrack(tag1)[[1L]]
+renderOverlayVideo(
+  tracked_tag, "track.mp4", start = t0, end = t0 + 15,
+  dashboard = "expanded", metrics = c("pseudo_trajectory", "depth", "orientation"),
+  orientation.view = "world", orientation.camera = "trajectory",
+  trajectory.view = overlayTrajectoryControl(
+    camera = overlayCameraControl(azimuth = 30, elevation = 20),
+    follow.heading = TRUE, color.by = "pseudo_depth"
+  ),
+  metric.windows = c(depth = 60)
+)
+```
+
 The fixed `"validation"` dashboard draws a large 3-D attitude indicator with heading deliberately
 omitted (roll, not heading, is the cue for a handedness check); `"validation-compare"` shows competing
 mappings side by side. Pass a single deployment (`tags[[1]]`) to `renderOverlayVideo()`.
 Rendering requires FFmpeg on the PATH and **processx** (>= 3.5.3). Footage also requires **av**.
 Install them with `install.packages(c("av", "processx"))`. Normal and detailed verbosity show
 separate progress indicators for drawing the dashboard and encoding the video. To diagnose a failed
-encode, use `keep.temp = TRUE` and `verbose = "detailed"`. You can paste the printed FFmpeg call into
+encode, set `options(nautilus.render.keep.temp = TRUE)` and use `verbose = "detailed"`. You can paste the printed FFmpeg call into
 the same R session while the dashboard files are still available.
 
 # Part 3 -- Where the two branches meet

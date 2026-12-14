@@ -17,7 +17,7 @@
 #'   Use consistent winding; self-intersecting meshes are outside this schematic renderer's scope.
 #' @param part Optional character vector, one label per face. `"fin"` receives a darker
 #'   outline; other labels receive body styling. Default `NULL` uses `"body"`.
-#' @param motion Optional deformation profile: `"none"` (default), `"lateral"`,
+#' @param deformation Optional deformation profile: `"none"` (default), `"lateral"`,
 #'   `"vertical"`, or `"flippers"`. Lateral/vertical profiles bend around the local
 #'   z/y axis. Flippers rotate around x with opposite rotation signs on the two sides.
 #' @param weights Numeric vector, one value per vertex between zero and one. Required for an
@@ -27,6 +27,7 @@
 #'   `"flippers"`, supply the right-side pivot; its y coordinate is mirrored for the
 #'   left side. Flipper models must be centred on y = 0.
 #' @param name Non-empty model name used for identification.
+#' @param beat.label Non-empty label for the animated frequency readout. Defaults to `"TBF"`.
 #'
 #' @details
 #' Custom geometry is centred on its bounding box and uniformly scaled to a maximum
@@ -42,36 +43,38 @@
 #' model <- overlayModel(vertices, faces, name = "schematic")
 #' @seealso [overlaySpeciesModel()] for the production species catalog.
 #' @export
-overlayModel <- function(vertices, faces, part = NULL, motion = c("none", "lateral", "vertical", "flippers"),
-    weights = NULL, pivot = c(0, 0, 0), name = "custom") {
-    motion <- match.arg(motion)
+overlayModel <- function(vertices, faces, part = NULL, deformation = c("none", "lateral", "vertical", "flippers"),
+    weights = NULL, pivot = c(0, 0, 0), name = "custom", beat.label = "TBF") {
+    deformation <- match.arg(deformation)
     .assert_string(name, "name")
     if (!nzchar(trimws(name)))
         .abort("{.arg name} must not be empty.")
+    .assert_string(beat.label, "beat.label")
+    if (!nzchar(trimws(beat.label))) .abort("{.arg beat.label} must not be empty.")
     .validateOverlayVertices(vertices)
     faces <- .validateOverlayFaces(faces, vertices, triangles.only = TRUE)
     if (is.null(part))
         part <- rep("body", length(faces))
     .validateOverlayParts(part, length(faces))
-    rig <- .validateOverlayRig(motion, weights, pivot, nrow(vertices))
+    rig <- .validateOverlayRig(deformation, weights, pivot, nrow(vertices))
     centre <- (apply(vertices, 2L, min) + apply(vertices, 2L, max))/2
     span <- max(apply(vertices, 2L, function(x) diff(range(x))))
     if (!is.finite(span) || span <= 0)
         .abort("{.arg vertices} must have a non-zero spatial extent.")
-    if (motion == "flippers" && abs(centre[2L]) > span * 1e-08)
+    if (deformation == "flippers" && abs(centre[2L]) > span * 1e-08)
         .abort("Flipper geometry must be centred on y = 0 so its pivots can be mirrored.")
     vertices <- sweep(vertices, 2L, centre, "-") * (2/span)
     rig$pivot <- (rig$pivot - centre) * (2/span)
     structure(list(name = name, source = "custom", vertices = vertices, faces = faces, part = part, rig = rig,
-        details = list(), eyes = NULL), class = "nautilus_overlay_model")
+        details = list(), eyes = NULL, metadata = list(beat.label = beat.label)), class = "nautilus_overlay_model")
 }
 
 
 #' Configure schematic motion for the video renderer
 #'
-#' @param method Frequency/amplitude backend: `"auto"` (default) selects peaks when
-#'   it carries finite positive frequency estimates, otherwise wavelet. `"peaks"` or
-#'   `"wavelet"` fixes the backend for the entire render; there is no per-frame switching.
+#' @param method Frequency/amplitude backend. `"auto"` (default) prefers a complete peaks pair
+#'   with supported estimates, then a supported wavelet pair, then the first complete pair.
+#'   `"peaks"` or `"wavelet"` fixes the backend for the entire render.
 #' @param amplitude.reference Positive peak-to-trough signal amplitude corresponding
 #'   to full visual motion, in the selected motion channel's units. `NULL` uses the
 #'   95th percentile of valid amplitudes across the full supplied deployment.
@@ -115,10 +118,10 @@ overlayMotionControl <- function(method = c("auto", "peaks", "wavelet"), amplitu
 #' indexed geometry, rig weights and pivots, colours and mesh-attached markings.
 #' Named components and region maps support inspection and customization.
 #' Pass a model name or this object to [renderOverlayVideo()]. Animation remains
-#' optional through `animate = TRUE` or [overlayMotionControl()].
+#' optional through [overlayMotionControl()].
 #' @return `overlaySpeciesModel()` returns a validated `nautilus_overlay_model`.
-#'   `overlaySpeciesCatalog()` returns names, labels, taxa, mesh sizes and motion
-#'   profiles. Model metadata contains identity, the beat-frequency label, axes
+#'   `overlaySpeciesCatalog()` returns names, labels, taxa, mesh sizes, deformation profiles and
+#'   beat-frequency labels. Model metadata contains identity, the beat-frequency label, axes
 #'   and component/region maps.
 #' @examples
 #' overlaySpeciesCatalog()
@@ -133,7 +136,7 @@ overlaySpeciesModel <- function(model = "blue_shark") {
     .validateSpeciesSpec(spec)
     geometry <- .buildSpeciesMesh(spec)
     weights <- .speciesWeights(geometry, spec$rig)
-    out <- overlayModel(geometry$vertices, geometry$faces, geometry$part, motion = spec$rig$type, weights = weights,
+    out <- overlayModel(geometry$vertices, geometry$faces, geometry$part, deformation = spec$rig$type, weights = weights,
         pivot = spec$rig$pivot, name = model)
     out$part[out$part == "fin"] <- "appendage"
     triangles <- length(out$faces)
@@ -225,7 +228,8 @@ overlaySpeciesCatalog <- function() {
     rows <- lapply(names(specs), function(id) {
         m <- overlaySpeciesModel(id)
         data.frame(model = id, label = m$metadata$label, taxon = m$metadata$taxon, vertices = nrow(m$vertices),
-            triangles = length(m$faces), motion = m$rig$type, stringsAsFactors = FALSE)
+            triangles = length(m$faces), deformation = m$rig$type, beat.label = m$metadata$beat.label,
+            stringsAsFactors = FALSE)
     })
     do.call(rbind, rows)
 }
@@ -889,31 +893,34 @@ overlaySpeciesCatalog <- function() {
         motion$phase.lag)
     if (model$rig$type == "none")
         .abort("This model has no motion profile. Supply motion weights through {.fn overlayModel}.")
+    swimming <- data[["tbf_swimming"]]
+    if (!is.null(swimming) && !is.logical(swimming))
+        .abort("{.field tbf_swimming} must be logical when supplied.")
+    columns <- function(method) paste0(c("tbf_hz_", "tbf_amplitude_"), method)
+    numeric.column <- function(col) is.numeric(data[[col]]) && is.null(dim(data[[col]]))
+    supported <- function(cols) {
+        f <- data[[cols[1L]]]
+        a <- data[[cols[2L]]]
+        valid <- is.finite(f) & f > 0 & is.finite(a) & a >= 0
+        if (!is.null(swimming)) valid <- valid & (is.na(swimming) | swimming)
+        valid
+    }
     method <- motion$method
     if (method == "auto") {
-        candidates <- c("peaks", "wavelet")
-        present <- vapply(candidates, function(m) paste0("tbf_hz_", m) %in% names(data), logical(1))
-        positive <- vapply(candidates, function(m) {
-            x <- data[[paste0("tbf_hz_", m)]]
-            is.numeric(x) && any(is.finite(x) & x > 0)
-        }, logical(1))
-        if (!any(present))
-            .abort("Schematic motion requires tail-beat frequency and amplitude columns.")
-        method <- candidates[which(if (any(positive))
-            positive
-        else present)[1L]]
+        backends <- c("peaks", "wavelet")
+        complete <- vapply(backends, function(x) all(vapply(columns(x), numeric.column, logical(1))), logical(1))
+        backends <- backends[complete]
+        if (!length(backends))
+            .abort("Schematic motion requires a complete numeric tail-beat frequency and amplitude pair.")
+        usable <- vapply(backends, function(x) any(supported(columns(x))), logical(1))
+        method <- if (any(usable)) backends[which(usable)[1L]] else backends[1L]
     }
-    cols <- paste0(c("tbf_hz_", "tbf_amplitude_"), method)
+    cols <- columns(method)
     for (col in cols) {
-        if (!col %in% names(data) || !is.numeric(data[[col]]))
+        if (!numeric.column(col))
             .abort("Schematic motion requires the numeric column {.val {col}} from the selected backend.")
     }
-    if ("tbf_swimming" %in% names(data) && !is.logical(data$tbf_swimming))
-        .abort("{.field tbf_swimming} must be logical when supplied.")
-    valid <- is.finite(data[[cols[1]]]) & data[[cols[1]]] > 0 & is.finite(data[[cols[2]]]) & data[[cols[2]]] >=
-        0
-    if ("tbf_swimming" %in% names(data))
-        valid <- valid & (is.na(data$tbf_swimming) | data$tbf_swimming)
+    valid <- supported(cols)
     reference <- motion$amplitude.reference
     if (is.null(reference)) {
         amp <- data[[cols[2]]][valid & data[[cols[2]]] > 0]

@@ -13,9 +13,9 @@ overlayMotionControl(
 )
 }
 \arguments{
-\item{method}{Frequency/amplitude backend: \code{"auto"} (default) selects peaks when
-it carries finite positive frequency estimates, otherwise wavelet. \code{"peaks"} or
-\code{"wavelet"} fixes the backend for the entire render; there is no per-frame switching.}
+\item{method}{Frequency/amplitude backend. \code{"auto"} (default) prefers a complete peaks pair
+with supported estimates, then a supported wavelet pair, then the first complete pair.
+\code{"peaks"} or \code{"wavelet"} fixes the backend for the entire render.}
 
 \item{amplitude.reference}{Positive peak-to-trough signal amplitude corresponding
 to full visual motion, in the selected motion channel's units. \code{NULL} uses the

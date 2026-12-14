@@ -23,7 +23,7 @@ overlaySpeciesCatalog()
 renderOverlayVideo(data, output, video = video,
   video.start = camera_start,
   orientation.model = "whale_shark",
-  animate = TRUE)
+  motion = overlayMotionControl())
 ```
 
 Animation is optional. It uses synchronized frequency and amplitude estimates,

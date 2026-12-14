@@ -15,8 +15,8 @@ overlaySpeciesCatalog()
 }
 \value{
 \code{overlaySpeciesModel()} returns a validated \code{nautilus_overlay_model}.
-\code{overlaySpeciesCatalog()} returns names, labels, taxa, mesh sizes and motion
-profiles. Model metadata contains identity, the beat-frequency label, axes
+\code{overlaySpeciesCatalog()} returns names, labels, taxa, mesh sizes, deformation profiles and
+beat-frequency labels. Model metadata contains identity, the beat-frequency label, axes
 and component/region maps.
 }
 \description{
@@ -27,7 +27,7 @@ Coordinates use x forward, y right and z down. The returned model contains
 indexed geometry, rig weights and pivots, colours and mesh-attached markings.
 Named components and region maps support inspection and customization.
 Pass a model name or this object to \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}. Animation remains
-optional through \code{animate = TRUE} or \code{\link[=overlayMotionControl]{overlayMotionControl()}}.
+optional through \code{\link[=overlayMotionControl]{overlayMotionControl()}}.
 }
 \examples{
 overlaySpeciesCatalog()
