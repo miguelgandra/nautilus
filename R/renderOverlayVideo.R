@@ -697,13 +697,13 @@ renderOverlayVideo <- function(data,
     frame_pattern <- file.path(gsub("%", "%%", dashboard_artifact, fixed = TRUE), "dashboard_%06d.png")
     png_args <- list(filename = frame_pattern, width = panel_w, height = panel_h,
                      bg = theme$canvas, pointsize = ps)
-    if (capabilities("cairo")) png_args$type <- "cairo"
-    do.call(grDevices::png, png_args)
-    dashboard_device <- grDevices::dev.cur()
+    dashboard_device <- NULL
     tryCatch({
+      dashboard_device <- .openOverlayPngDevice(png_args)
       for (i in seq_len(n_frames)) draw.frame(i)
     }, finally = {
-      grDevices::dev.off(dashboard_device)
+      if (!is.null(dashboard_device) && dashboard_device %in% grDevices::dev.list())
+        grDevices::dev.off(dashboard_device)
       .log_progress_done(frame_pb)
     })
     dashboard_input <- c("-framerate", sprintf("%.12g", overlay.fps), "-pattern_type", "sequence",
@@ -759,4 +759,37 @@ renderOverlayVideo <- function(data,
     .log_runtime(lvl, start.time)
   }
   invisible(output)
+}
+
+# Cairo can report support yet warn and return without opening a device.
+.openOverlayPngDevice <- function(args) {
+  caller <- grDevices::dev.cur()
+  types <- unique(c(if (capabilities("cairo")) "cairo",
+                    if (capabilities("aqua")) "quartz",
+                    getOption("bitmapType", "Xlib"),
+                    if (.Platform$OS.type == "windows") "windows"))
+  diagnostics <- character()
+  for (type in types) {
+    diagnostic <- "no graphics device opened"
+    started <- tryCatch(
+      withCallingHandlers({
+        do.call(grDevices::png, c(args, list(type = type)))
+        TRUE
+      }, warning = function(w) {
+        diagnostic <<- conditionMessage(w)
+        invokeRestart("muffleWarning")
+      }),
+      error = function(e) {
+        diagnostic <<- conditionMessage(e)
+        FALSE
+      })
+    device <- grDevices::dev.cur()
+    if (device != caller) {
+      if (started) return(device)
+      grDevices::dev.off(device)
+    }
+    diagnostics <- c(diagnostics, paste0(type, ": ", diagnostic))
+  }
+  .abort(c("Could not open a PNG graphics device for the dashboard.",
+           i = paste(diagnostics, collapse = "\n")))
 }

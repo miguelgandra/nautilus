@@ -268,6 +268,58 @@ test_that("standalone layouts draw one PNG per frame and clean up their sequence
   draw(metrics = names(.overlayMetricRegistry()), canvas.size = c(640, 360))
 })
 
+test_that("a Cairo warning without a device falls back to another PNG backend", {
+  skip_if_not(capabilities("cairo"))
+  withr::local_options(list(bitmapType = "cairo-png"))
+  sensor <- .mk_sensor(n = 2)
+  out <- withr::local_tempfile(fileext = ".mp4")
+  devices <- grDevices::dev.list()
+  attempts <- character()
+  local_mocked_bindings(png = function(..., type) {
+    attempts <<- c(attempts, type)
+    if (type == "cairo") {
+      warning("failed to load cairo DLL")
+      return(invisible(NULL))
+    }
+    grDevices::pdf(file = NULL)
+  }, .package = "grDevices")
+  local_mocked_bindings(
+    .overlayFfmpegBin = function(require.av) "ffmpeg",
+    .ffmpegVideoEncoders = function(ffmpeg) "libx265",
+    .runFfmpegWithProgress = function(ffmpeg, args, duration, lvl) {
+      expect_identical(grDevices::dev.list(), devices)
+      writeBin(as.raw(1), utils::tail(args, 1))
+      list(status = 0L)
+    }, .package = "nautilus")
+  expect_no_warning(renderOverlayVideo(sensor, out, dashboard = "focus", metrics = "depth",
+    end = sensor$datetime[1] + 0.1, verbose = FALSE))
+  expect_identical(attempts, c("cairo", if (capabilities("aqua")) "quartz" else "cairo-png"))
+})
+
+test_that("failed PNG startup preserves the caller's device and the backend diagnostic", {
+  sensor <- .mk_sensor(n = 2)
+  out <- withr::local_tempfile(fileext = ".mp4")
+  grDevices::pdf(file = NULL)
+  caller <- grDevices::dev.cur()
+  on.exit(if (caller %in% grDevices::dev.list()) grDevices::dev.off(caller), add = TRUE)
+  frame.dir <- NULL
+  local_mocked_bindings(png = function(filename, ...) {
+    frame.dir <<- dirname(sprintf(filename, 1L))
+    stop("bitmap backend is unavailable")
+  }, .package = "grDevices")
+  local_mocked_bindings(
+    .overlayFfmpegBin = function(require.av) "ffmpeg",
+    .ffmpegVideoEncoders = function(ffmpeg) "libx265",
+    .drawPreparedOverlayDashboard = function(...) stop("unexpected dashboard drawing"),
+    .runFfmpegWithProgress = function(...) stop("unexpected encoding"),
+    .package = "nautilus")
+  err <- expect_error(renderOverlayVideo(sensor, out, verbose = FALSE),
+    "Could not open a PNG graphics device")
+  expect_match(conditionMessage(err), "bitmap backend is unavailable")
+  expect_identical(grDevices::dev.cur(), caller)
+  expect_false(dir.exists(frame.dir))
+})
+
 test_that(".dashboardColumns lists the right required columns per dashboard", {
   expect_true(all(c("vedba", "heading") %in% nautilus:::.dashboardColumns("general")))
   expect_setequal(nautilus:::.dashboardColumns("compact", metrics = c("depth", "pitch")),
