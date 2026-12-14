@@ -80,10 +80,10 @@ validation dashboards.}
 
 \item{metric.windows}{Total durations in sensor seconds, centered on the current timestamp.
 \code{NULL} uses each panel's default, one positive number sets every displayed time window,
-and a named numeric vector overrides selected modules. Defaults are 600 seconds for depth,
-60 for other scalar traces and the validation \code{gyroscope} panel, and 240 for the original
-trajectory. An explicit \code{trajectory.view} shows the full clip by default. Windows for valid
-modules without a time window in the current layout are ignored with a warning.}
+and a named numeric vector overrides selected modules. Defaults are 600 seconds for depth
+and 60 for other scalar traces and the validation \code{gyroscope} panel. The trajectory shows the
+full clip by default. Overrides for scrolling modules whose windows are absent from the current
+layout are ignored with a warning.}
 
 \item{canvas.size}{Standalone output size as \code{c(width, height)} in even whole pixels. The
 default \code{NULL} selects 1280 x 720, or 1280 x 240 for \code{"ribbon"}. Minimum dimensions are
@@ -132,11 +132,12 @@ independently. The default world camera is at azimuth 30 and elevation 15 degree
 \item{orientation.camera}{\code{"fixed"} (default) holds the world model camera at its initial angle
 from \code{trajectory.view}, or at 30 degrees azimuth and 15 degrees elevation. Use an
 \code{\link[=overlayCameraControl]{overlayCameraControl()}} object or a named list of its arguments for independent fixed angles.
-\code{"trajectory"} shares the trajectory camera on each frame and requires an explicit
-\code{trajectory.view}. Custom and shared cameras require \code{orientation.view = "world"}.}
+\code{"trajectory"} shares the camera from the full pseudo-trajectory panel. Custom and shared
+cameras require \code{orientation.view = "world"}.}
 
 \item{trajectory.view}{An \code{\link[=overlayTrajectoryControl]{overlayTrajectoryControl()}} object or a named list of its arguments
-for the full \code{"pseudo_trajectory"} module. \code{NULL} uses the original surface-referenced projection.}
+for the full \code{"pseudo_trajectory"} module. \code{NULL} uses the default true-scale 3D view
+with a fixed camera at 30 degrees azimuth and 15 degrees elevation.}
 
 \item{motion}{\code{NULL} (default) for a rigid model, or \code{\link[=overlayMotionControl]{overlayMotionControl()}} (or a named list of its arguments) to enable schematic
 animation. Requires a full orientation model module in a presentation dashboard; animation is
@@ -250,7 +251,7 @@ during ascent.}
 \item{\code{"tbf_hz_peaks"}, \code{"tbf_hz_wavelet"}}{The identically named tail-beat frequency estimate,
 in Hz.}
 \item{\code{"pseudo_trajectory"}}{\code{pseudo_lon} and \code{pseudo_lat}, in decimal degrees, and \code{pseudo_depth},
-in metres. \code{heading} is optional and, where present, supplies the current-direction arrow.}
+in metres. \code{heading} is required for a heading-following camera.}
 }
 
 The \code{"validation"} dashboard requires \code{depth}, \code{pitch} and \code{roll}; \code{gx}, \code{gy} and \code{gz} are optional.
@@ -279,11 +280,12 @@ smoother does not modify \code{data} or any saved sensor values. Vertical veloci
 convention: negative ascent is shown above zero in blue, and positive descent below zero in orange.
 A zero line separates the two directions.
 
-The pseudo-trajectory is projected once into a local east/north plane in metres. Plot bounds, camera
-angle and vertical exaggeration remain fixed for the sensor subset used for the render. Past movement
-is solid, future context is dashed, and the current point is linked to its surface projection. Sensor
-gaps are not bridged. The stated depth exaggeration is chosen for legibility; the display is a local
-representation of an existing pseudo-track, not a geographic map or a new position estimate.
+Pseudo-longitude and latitude are projected into a local east/north plane in metres. Depth
+uses the same scale before orthographic projection. The horizontal reference grid sits
+below the deepest displayed point in the selected clip by 5\% of the clip's depth range or
+2.5 m, whichever is greater. The depth axis uses regular ticks independently of the exact
+grid depth. The grid and framing stay fixed throughout the video.
+A rolling trajectory window limits the visible trail, and gaps are left unconnected.
 }
 
 \subsection{Schematic animation and custom geometry}{

@@ -64,10 +64,10 @@
 #'   comparison candidate. With footage a supplied size is ignored with a warning.
 #' @param metric.windows Total durations in sensor seconds, centered on the current timestamp.
 #'   `NULL` uses each panel's default, one positive number sets every displayed time window,
-#'   and a named numeric vector overrides selected modules. Defaults are 600 seconds for depth,
-#'   60 for other scalar traces and the validation `gyroscope` panel, and 240 for the original
-#'   trajectory. An explicit `trajectory.view` shows the full clip by default. Windows for valid
-#'   modules without a time window in the current layout are ignored with a warning.
+#'   and a named numeric vector overrides selected modules. Defaults are 600 seconds for depth
+#'   and 60 for other scalar traces and the validation `gyroscope` panel. The trajectory shows the
+#'   full clip by default. Overrides for scrolling modules whose windows are absent from the current
+#'   layout are ignored with a warning.
 #' @param composition Method used to combine the dashboard and footage. `"beside"` (default) adds an
 #'   opaque panel to the left or right of the video, increasing the output width. `"overlay"` places a
 #'   transparent dashboard over the video and preserves the source width and height. With footage the `"ribbon"`
@@ -106,12 +106,13 @@
 #'   or heading display an unavailable indicator. Schematic wing or tail motion is controlled
 #'   independently. The default world camera is at azimuth 30 and elevation 15 degrees.
 #' @param trajectory.view An [overlayTrajectoryControl()] object or a named list of its arguments
-#'   for the full `"pseudo_trajectory"` module. `NULL` uses the original surface-referenced projection.
+#'   for the full `"pseudo_trajectory"` module. `NULL` uses the default true-scale 3D view
+#'   with a fixed camera at 30 degrees azimuth and 15 degrees elevation.
 #' @param orientation.camera `"fixed"` (default) holds the world model camera at its initial angle
 #'   from `trajectory.view`, or at 30 degrees azimuth and 15 degrees elevation. Use an
 #'   [overlayCameraControl()] object or a named list of its arguments for independent fixed angles.
-#'   `"trajectory"` shares the trajectory camera on each frame and requires an explicit
-#'   `trajectory.view`. Custom and shared cameras require `orientation.view = "world"`.
+#'   `"trajectory"` shares the camera from the full pseudo-trajectory panel. Custom and shared
+#'   cameras require `orientation.view = "world"`.
 #'
 #' @details
 #' ## Sensor-only previews
@@ -185,7 +186,7 @@
 #'   \item{`"tbf_hz_peaks"`, `"tbf_hz_wavelet"`}{The identically named tail-beat frequency estimate,
 #'     in Hz.}
 #'   \item{`"pseudo_trajectory"`}{`pseudo_lon` and `pseudo_lat`, in decimal degrees, and `pseudo_depth`,
-#'     in metres. `heading` is optional and, where present, supplies the current-direction arrow.}
+#'     in metres. `heading` is required for a heading-following camera.}
 #' }
 #'
 #' The `"validation"` dashboard requires `depth`, `pitch` and `roll`; `gx`, `gy` and `gz` are optional.
@@ -213,11 +214,12 @@
 #' convention: negative ascent is shown above zero in blue, and positive descent below zero in orange.
 #' A zero line separates the two directions.
 #'
-#' The pseudo-trajectory is projected once into a local east/north plane in metres. Plot bounds, camera
-#' angle and vertical exaggeration remain fixed for the sensor subset used for the render. Past movement
-#' is solid, future context is dashed, and the current point is linked to its surface projection. Sensor
-#' gaps are not bridged. The stated depth exaggeration is chosen for legibility; the display is a local
-#' representation of an existing pseudo-track, not a geographic map or a new position estimate.
+#' Pseudo-longitude and latitude are projected into a local east/north plane in metres. Depth
+#' uses the same scale before orthographic projection. The horizontal reference grid sits
+#' below the deepest displayed point in the selected clip by 5% of the clip's depth range or
+#' 2.5 m, whichever is greater. The depth axis uses regular ticks independently of the exact
+#' grid depth. The grid and framing stay fixed throughout the video.
+#' A rolling trajectory window limits the visible trail, and gaps are left unconnected.
 #'
 #' ## Schematic animation and custom geometry
 #'
@@ -466,10 +468,11 @@ renderOverlayVideo <- function(data,
   full.metrics <- if (dashboard == "focus") plan$metrics[1L] else plan$metrics
   if (!is.null(trajectory.view) && !"pseudo_trajectory" %in% full.metrics)
     .abort("{.arg trajectory.view} requires a full {.val pseudo_trajectory} module.")
+  trajectory.view <- plan$trajectory.view
   shared.camera <- identical(orientation.camera, "trajectory")
   if (shared.camera && (orientation.view != "world" || is.null(trajectory.view)))
     .abort(paste("{.code orientation.camera = 'trajectory'} requires",
-                 "{.code orientation.view = 'world'} and an explicit {.arg trajectory.view}."))
+                 "{.code orientation.view = 'world'} and a full {.val pseudo_trajectory} module."))
   if (is.list(orientation.camera) && orientation.view != "world")
     .abort("A custom {.arg orientation.camera} requires {.code orientation.view = 'world'}.")
   has.full.model <- "orientation" %in% full.metrics

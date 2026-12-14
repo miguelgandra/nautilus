@@ -9,7 +9,6 @@ overlayTrajectoryControl(
   follow.heading = FALSE,
   color.by = NULL,
   show.legend = TRUE,
-  reference.depth = "auto",
   reference.marker = c("footprint", "drop-line", "none"),
   show.cardinal.labels = FALSE
 )
@@ -25,14 +24,11 @@ For example, \code{"depth"} uses the measured depth and \code{"pseudo_depth"} us
 
 \item{show.legend}{Show the color scale when the trail has a varying color mapping.}
 
-\item{reference.depth}{Reference grid depth in metres, at least as deep as the path.
-\code{"auto"} places it just below the path. \code{NULL} hides the grid.}
-
 \item{reference.marker}{\code{"footprint"} (default), \code{"drop-line"}, or \code{"none"}. Controls
 how the current position is marked on the grid.}
 
 \item{show.cardinal.labels}{Draw N, S, E and W flat on the grid, with North in muted red.
-Requires a reference grid and \code{systemfonts} (1.2.0 or later).}
+Requires \code{systemfonts} (1.2.0 or later).}
 }
 \value{
 A validated \code{nautilus_overlay_trajectory} list.
@@ -41,11 +37,14 @@ A validated \code{nautilus_overlay_trajectory} list.
 Configure an oblique pseudo-trajectory panel
 }
 \details{
-Pass the result as \code{trajectory.view} to \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}. The camera uses equal
-spatial scales before projection. Past movement is drawn solid and upcoming movement is
-faint and solid. A window for \code{pseudo_trajectory} limits both trails without changing the
-camera framing, grid, or clip-wide color scale. Where geometry is valid but a color value is
-missing, the corresponding segment uses a neutral tone.
+Pass the result as \code{trajectory.view} to \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}. North, east and depth
+share the same scale in metres before projection. The grid sits below the deepest
+point in the rendered path by 5\% of its depth range, with a minimum offset of 2.5 m.
+The depth axis uses evenly spaced ticks within that span, which can end above the grid.
+Past movement is solid and upcoming movement is faint and solid. A window for
+\code{pseudo_trajectory} limits both trails while the camera framing, grid depth, and
+clip-wide color scale stay fixed. Segments with valid geometry and missing color
+values use a neutral tone.
 }
 \seealso{
 \code{\link[=overlayCameraControl]{overlayCameraControl()}}, \code{\link[=renderOverlayVideo]{renderOverlayVideo()}}

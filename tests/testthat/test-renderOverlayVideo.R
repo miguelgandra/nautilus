@@ -352,7 +352,7 @@ test_that("dashboard plans resolve presets, orientation alternatives, and metric
   expect_equal(.resolveDashboardPlan("validation", metric.windows = 42)$windows,
                c(depth = 42, gyroscope = 42))
   expect_warning(.resolveDashboardPlan("focus", metric.windows = c(vedba = 18)), "undisplayed")
-  expect_equal(.resolveDashboardPlan("expanded", trajectory.view = overlayTrajectoryControl())$windows[1L],
+  expect_equal(.resolveDashboardPlan("expanded")$windows[1L],
                c(pseudo_trajectory = Inf))
   expect_equal(.resolveDashboardPlan("expanded", metric.windows = 90,
     trajectory.view = overlayTrajectoryControl())$windows[1L], c(pseudo_trajectory = 90))
@@ -407,12 +407,11 @@ test_that("view controls are opt-in and require the matching full module", {
   expect_error(overlayCameraControl(Inf), "azimuth")
   expect_error(overlayCameraControl(elevation = 91), "elevation")
   expect_equal(overlayTrajectoryControl(camera = list(azimuth = 255))$camera, overlayCameraControl(255))
-  expect_equal(overlayTrajectoryControl()$reference.depth, "auto")
-  expect_error(overlayTrajectoryControl(reference.depth = Inf), "reference.depth")
+  expect_false("reference.depth" %in% names(formals(overlayTrajectoryControl)))
+  expect_error(overlayTrajectoryControl(reference.depth = 106), "unused argument")
   expect_error(overlayTrajectoryControl(show.legend = NA), "show.legend")
   expect_error(overlayTrajectoryControl(follow.heading = NA), "follow.heading")
   expect_false(overlayTrajectoryControl()$show.cardinal.labels)
-  expect_error(overlayTrajectoryControl(reference.depth = NULL, show.cardinal.labels = TRUE), "reference grid")
 
   sensor <- .mk_sensor()
   out <- tempfile(fileext = ".mp4")
@@ -425,8 +424,8 @@ test_that("view controls are opt-in and require the matching full module", {
   expect_error(renderOverlayVideo(sensor, out, dashboard = "expanded", trajectory.view = list(typo = 1)), "unknown field")
   expect_error(renderOverlayVideo(sensor, out, dashboard = "expanded",
     trajectory.view = overlayTrajectoryControl(), orientation.camera = "trajectory"), "orientation.view")
-  expect_error(renderOverlayVideo(sensor, out, dashboard = "expanded",
-    orientation.view = "world", orientation.camera = "trajectory"), "trajectory.view")
+  expect_error(renderOverlayVideo(sensor, out, dashboard = "general",
+    orientation.view = "world", orientation.camera = "trajectory"), "full.*pseudo_trajectory")
 })
 
 test_that("all dashboards render a frame without error (including NA-tolerant modules)", {
@@ -494,17 +493,67 @@ test_that("presentation panel titles share typography and depth is a separate re
   expect_identical(captured[["105.25 m"]]$font, 1)
 })
 
-test_that("pseudo-trajectory preparation fixes projection, bounds, and exaggeration for the clip", {
-  sensor <- .mk_sensor(n = 120)
-  sensor$datetime[61:120] <- sensor$datetime[61:120] + 1000
-  track <- nautilus:::.preparePseudoTrajectory(sensor)
-  expect_true(track$available)
+test_that("the default trajectory is true scale in north, east and depth", {
+  sensor <- .mk_sensor(n = 4)
+  sensor$pseudo_lat <- c(0, 0, 0, 1) * 180 / (pi * 6371000)
+  sensor$pseudo_lon <- c(0, 1, 1, 1) * 180 / (pi * 6371000)
+  sensor$pseudo_depth <- c(100, 100, 101, 101)
+  plan <- .resolveDashboardPlan("focus", "pseudo_trajectory")
+  track <- .prepareOverlayContext(sensor, plan)$trajectory
+  expect_identical(plan$trajectory.view, overlayTrajectoryControl())
+  expected <- .prepareObliqueTrajectory(sensor, overlayTrajectoryControl())
+  expect_identical(track, expected)
   expect_length(track$xlim, 2)
   expect_length(track$ylim, 2)
-  expect_true(is.finite(track$vertical_exaggeration))
-  expect_gte(track$vertical_exaggeration, 1)
-  expect_lte(track$vertical_exaggeration, 8)
-  expect_gt(length(unique(track$segment)), 1)                 # paths never bridge a sensor-data gap
+  expect_false("vertical_exaggeration" %in% names(track))
+  camera <- track$camera
+  world.steps <- rbind(c(0, 1, 0), c(0, 0, 1), c(1, 0, 0))
+  expect_equal(diff(track$path), world.steps %*% cbind(camera$right, camera$up), tolerance = 1e-7)
+})
+
+test_that("the grid depth uses only the rendered clip and stays fixed with a rolling trail", {
+  sensor <- .mk_sensor(n = 5)
+  sensor$pseudo_depth <- c(500, 100, 160, 110, 700)
+  limits <- sensor$datetime[c(2L, 4L)]
+  full <- .resolveDashboardPlan("focus", "pseudo_trajectory")
+  rolling <- .resolveDashboardPlan("focus", "pseudo_trajectory", metric.windows = 1)
+  track <- .prepareOverlayContext(sensor, full, limits)$trajectory
+  windowed <- .prepareOverlayContext(sensor, rolling, limits)$trajectory
+  expect_equal(track$reference.depth, 163)
+  expect_identical(windowed$floor, track$floor)
+  expect_identical(windowed$xlim, track$xlim)
+  expect_identical(windowed$ylim, track$ylim)
+  expect_equal(track$depth.ticks, seq(100, 160, by = 20))
+  sensor$pseudo_depth[2:4] <- 100
+  flat <- .prepareOverlayContext(sensor, full, limits)$trajectory
+  expect_equal(flat$reference.depth, 102.5)
+})
+
+test_that("trajectory axis labels stay on regular ticks while the axis reaches the exact grid depth", {
+  sensor <- .mk_sensor(n = 4)
+  sensor$pseudo_depth <- c(71.7, 74, 79.585, 76)
+  grDevices::pdf(file = NULL, width = 8, height = 8)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  labels.drawn <- character()
+  local_mocked_bindings(text = function(x, y, labels, ...) {
+    if (length(labels) > 1L) labels.drawn <<- labels
+  }, .package = "graphics")
+  for (follow in c(FALSE, TRUE)) {
+    view <- overlayTrajectoryControl(overlayCameraControl(351, 20), follow.heading = follow)
+    track <- .prepareObliqueTrajectory(sensor, view)
+    expect_equal(track$reference.depth, 82.085)
+    expect_equal(track$depth.ticks, seq(72, 82, by = 2))
+    axis <- track$depth.axis
+    expect_equal(axis[nrow(axis), 2L] - axis[nrow(axis) - 1L, 2L],
+                 (82.085 - 82) * track$camera$up[3L])
+    .drawPseudoTrajectory(track, sensor$datetime[2L], Inf, .overlayTheme())
+    expect_identical(labels.drawn, as.character(seq(72, 82, by = 2)))
+  }
+
+  sensor$pseudo_depth <- rep(75, nrow(sensor))
+  flat <- .prepareObliqueTrajectory(sensor, overlayTrajectoryControl())
+  .drawPseudoTrajectory(flat, sensor$datetime[2L], Inf, .overlayTheme())
+  expect_identical(labels.drawn, sprintf("%.1f", seq(75, 77.5, by = 0.5)))
 })
 
 test_that("the oblique path frames the clip in metres and preserves gaps", {
@@ -513,10 +562,8 @@ test_that("the oblique path frames the clip in metres and preserves gaps", {
   sensor$datetime <- start + c(0:4, 50:52)
   sensor$pseudo_depth <- c(1, 103, 105, 104, 1, 105, 104, 104)
   sensor$pseudo_lon[1] <- sensor$pseudo_lon[1] + 1
-  view <- overlayTrajectoryControl(overlayCameraControl(255, 0), reference.depth = NULL)
+  view <- overlayTrajectoryControl(overlayCameraControl(255, 0))
   plan <- .resolveDashboardPlan("expanded", "pseudo_trajectory")
-  legacy <- .prepareOverlayContext(sensor, plan)$trajectory
-  expect_identical(legacy, .preparePseudoTrajectory(sensor))
   plan$trajectory.view <- view
   limits <- start + c(1.25, 2.75)
   close <- .prepareOverlayContext(sensor, plan, limits)$trajectory
@@ -524,11 +571,7 @@ test_that("the oblique path frames the clip in metres and preserves gaps", {
   expect_equal(close$datetime - as.numeric(start), c(1.25, 2, 2.75))
   expect_equal(diff(close$path[, 2]), -diff(c(103.5, 105, 104.25)))
   expect_true(all(close$depth.ticks > 100))
-  expect_null(close$floor)
-  plan$trajectory.view <- overlayTrajectoryControl(overlayCameraControl(255, 0), reference.depth = 150)
-  with.floor <- .prepareOverlayContext(sensor, plan, limits)$trajectory
-  expect_equal(with.floor$path, close$path)
-  expect_gt(diff(with.floor$ylim), 40)
+  expect_equal(close$reference.depth, 107.5)
   expect_lt(diff(close$ylim), 10)
   expect_lt(diff(close$xlim), 10)
 
@@ -540,9 +583,9 @@ test_that("the oblique path frames the clip in metres and preserves gaps", {
   grDevices::pdf(file = NULL, width = 8, height = 8)
   on.exit(grDevices::dev.off(), add = TRUE)
   theme <- .overlayTheme()
-  .drawPseudoTrajectory(close, start + 1.5, 10, NA_real_, theme)
-  .drawPseudoTrajectory(close, start + 2.5, 10, NA_real_, theme)
-  .drawPseudoTrajectory(gap, start + 20, 50, NA_real_, theme)
+  .drawPseudoTrajectory(close, start + 1.5, 10, theme)
+  .drawPseudoTrajectory(close, start + 2.5, 10, theme)
+  .drawPseudoTrajectory(gap, start + 20, 50, theme)
   expect_length(markers, 2L)
   expect_equal(markers[[1]], close$path[1, ] + (close$path[2, ] - close$path[1, ]) / 3)
 })
@@ -554,25 +597,23 @@ test_that("arbitrary color uses a clip-wide scale independently of the grid", {
   sensor$pseudo_depth <- c(200, 101, 102, 103, 104, 105, 105)
   sensor$temperature <- c(200, 11, 12, 13, 14, NA, 15)
   view <- overlayTrajectoryControl(overlayCameraControl(255, 20), color.by = "temperature",
-                                   reference.depth = 106, reference.marker = "drop-line")
+                                   reference.marker = "drop-line")
   limits <- start + c(1, 52)
   track <- .prepareObliqueTrajectory(sensor, view, limits)
   expect_equal(track$color.scale$range, c(11, 15))
   expect_equal(track$color.scale$label, "temperature")
-  expect_equal(track$reference.depth, 106)
+  expect_equal(track$reference.depth, 107.5)
   expect_equal(track$edges, c(1, 2, 4, 5))
   expect_equal(sum(track$colors == "#aab4bd"), 2L)
-  expect_equal(track$footprint[1, ] - track$path[1, ], c(0, -5 * cos(20 * pi / 180)))
-  expect_error(.prepareObliqueTrajectory(sensor, overlayTrajectoryControl(reference.depth = 104), limits),
-               "deepest trajectory point")
+  expect_equal(track$footprint[1, ] - track$path[1, ], c(0, -6.5 * cos(20 * pi / 180)))
   auto <- .prepareObliqueTrajectory(sensor, overlayTrajectoryControl(), limits)
-  expect_gt(auto$reference.depth, 105)
+  expect_identical(auto$reference.depth, track$reference.depth)
   expect_null(auto$color.scale)
   expect_equal(auto$edges, track$edges)
   sensor$flat <- 42
-  flat <- .prepareObliqueTrajectory(sensor, overlayTrajectoryControl(color.by = "flat", reference.depth = NULL), limits)
+  flat <- .prepareObliqueTrajectory(sensor, overlayTrajectoryControl(color.by = "flat"), limits)
   expect_null(flat$color.scale)
-  expect_null(flat$floor)
+  expect_equal(flat$reference.depth, 107.5)
   expect_length(unique(flat$colors), 1L)
   expect_error(.prepareObliqueTrajectory(sensor, overlayTrajectoryControl(color.by = "missing"), limits), "numeric column")
   sensor$unavailable <- NA_real_
@@ -585,12 +626,12 @@ test_that("arbitrary color uses a clip-wide scale independently of the grid", {
   grDevices::pdf(file = NULL, width = 8, height = 8)
   on.exit(grDevices::dev.off(), add = TRUE)
   theme <- .overlayTheme()
-  .drawPseudoTrajectory(track, start + 1.5, 0.1, 270, theme)
-  .drawPseudoTrajectory(track, start + 20, 0.1, 270, theme)
+  .drawPseudoTrajectory(track, start + 1.5, 0.1, theme)
+  .drawPseudoTrajectory(track, start + 20, 0.1, theme)
   expect_length(points, 2L)
   expect_equal(points[[1]], colMeans(track$footprint[1:2, ]))
   expect_equal(points[[2]], colMeans(track$path[1:2, ]))
-  expect_no_error(.drawPseudoTrajectory(flat, start + 51, 0.1, 270, theme))
+  expect_no_error(.drawPseudoTrajectory(flat, start + 51, 0.1, theme))
 })
 
 test_that("the following camera keeps framing fixed and projects the footprint without a color scale", {
@@ -616,7 +657,7 @@ test_that("the following camera keeps framing fixed and projects the footprint w
   grDevices::pdf(file = NULL, width = 8, height = 8)
   on.exit(grDevices::dev.off(), add = TRUE)
   for (i in 2:3)
-    .drawPseudoTrajectory(track, sensor$datetime[i], 10, NA_real_, .overlayTheme())
+    .drawPseudoTrajectory(track, sensor$datetime[i], 10, .overlayTheme())
   expect_length(shadows, 2L)
   expect_equal(vapply(shadows[[1]], function(x) diff(range(x)), 0.0),
                vapply(shadows[[2]], function(x) diff(range(x)), 0.0))
@@ -652,7 +693,7 @@ test_that("cardinal labels lie in the reference plane outside the corresponding 
   expect_true(all(projected[, 2L] >= track$ylim[1L] & projected[, 2L] <= track$ylim[2L]))
   grDevices::pdf(file = NULL, width = 8, height = 8)
   on.exit(grDevices::dev.off(), add = TRUE)
-  expect_no_error(.drawPseudoTrajectory(track, sensor$datetime[3L], 10, 29, .overlayTheme()))
+  expect_no_error(.drawPseudoTrajectory(track, sensor$datetime[3L], 10, .overlayTheme()))
 })
 
 test_that("metric ranges are robust and vertical velocity is symmetric", {
@@ -766,20 +807,20 @@ test_that("the shared world camera works with standalone and footage dashboards"
   skip_if(!nzchar(Sys.which("ffmpeg")), "ffmpeg not available")
   sensor <- .mk_sensor(n = 3)
   sensor$heading <- c(359, 1, NA_real_)
-  view <- overlayTrajectoryControl(overlayCameraControl(255, 15))
-  camera <- .overlayWorldCamera(view$camera$azimuth, view$camera$elevation)
+  view <- NULL
+  camera <- .overlayWorldCamera(30, 15)
   draw.dashboard <- .drawPreparedOverlayDashboard
   local_mocked_bindings(.drawPreparedOverlayDashboard = function(fd, clip, current.time, theme, caption, candidates, plan, context, model, motion) {
     expect_identical(plan$world.camera, camera)
     expect_identical(context$trajectory$camera, camera)
-    expect_gte(context$trajectory$reference.depth, max(sensor$pseudo_depth))
+    expect_equal(context$trajectory$reference.depth, max(sensor$pseudo_depth) + 2.5)
     draw.dashboard(fd, clip, current.time,
                    theme, caption, candidates, plan, context, model, motion)
   }, .package = "nautilus")
   render <- function(output, ...) {
     renderOverlayVideo(sensor, output, dashboard = "expanded",
       metrics = c("pseudo_trajectory", "depth", "orientation"), orientation.model = "manta",
-      orientation.view = "world", trajectory.view = view,
+      orientation.view = "world", trajectory.view = view, orientation.camera = "trajectory",
       dashboard.fps = 5, codec = "h264", verbose = FALSE, ...)
   }
   output <- withr::local_tempfile(fileext = ".mp4")
@@ -787,16 +828,14 @@ test_that("the shared world camera works with standalone and footage dashboards"
   info <- av::av_video_info(output)
   expect_equal(c(info$video$width, info$video$height, info$video$framerate), c(640, 360, 5))
   expect_equal(info$duration, 2, tolerance = 0.001)
+  view <- overlayTrajectoryControl(overlayCameraControl(255, 15))
+  camera <- .overlayWorldCamera(255, 15)
   overlaid <- withr::local_tempfile(fileext = ".mp4")
   expect_no_error(render(overlaid, video = output, video.start = sensor$datetime[1],
                          composition = "overlay"))
   video.info <- av::av_video_info(overlaid)
   expect_equal(c(video.info$video$width, video.info$video$height), c(640, 360))
 
-  view <- overlayTrajectoryControl(overlayCameraControl(255, 15), reference.depth = max(sensor$pseudo_depth) + 1)
-  depth_out <- withr::local_tempfile(fileext = ".mp4")
-  expect_no_error(render(depth_out, canvas.size = c(640, 360)))
-  expect_equal(av::av_video_info(depth_out)$duration, 2, tolerance = 0.001)
 })
 
 test_that("an independent world camera works without a trajectory panel", {

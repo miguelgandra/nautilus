@@ -23,23 +23,24 @@ overlayCameraControl <- function(azimuth = 30, elevation = 15) {
 #' @param color.by Exact name of a numeric column in the sensor data, or `NULL` for one trail color.
 #'   For example, `"depth"` uses the measured depth and `"pseudo_depth"` uses the path's depth.
 #' @param show.legend Show the color scale when the trail has a varying color mapping.
-#' @param reference.depth Reference grid depth in metres, at least as deep as the path.
-#'   `"auto"` places it just below the path. `NULL` hides the grid.
 #' @param reference.marker `"footprint"` (default), `"drop-line"`, or `"none"`. Controls
 #'   how the current position is marked on the grid.
 #' @param show.cardinal.labels Draw N, S, E and W flat on the grid, with North in muted red.
-#'   Requires a reference grid and `systemfonts` (1.2.0 or later).
+#'   Requires `systemfonts` (1.2.0 or later).
 #' @details
-#' Pass the result as `trajectory.view` to [renderOverlayVideo()]. The camera uses equal
-#' spatial scales before projection. Past movement is drawn solid and upcoming movement is
-#' faint and solid. A window for `pseudo_trajectory` limits both trails without changing the
-#' camera framing, grid, or clip-wide color scale. Where geometry is valid but a color value is
-#' missing, the corresponding segment uses a neutral tone.
+#' Pass the result as `trajectory.view` to [renderOverlayVideo()]. North, east and depth
+#' share the same scale in metres before projection. The grid sits below the deepest
+#' point in the rendered path by 5% of its depth range, with a minimum offset of 2.5 m.
+#' The depth axis uses evenly spaced ticks within that span, which can end above the grid.
+#' Past movement is solid and upcoming movement is faint and solid. A window for
+#' `pseudo_trajectory` limits both trails while the camera framing, grid depth, and
+#' clip-wide color scale stay fixed. Segments with valid geometry and missing color
+#' values use a neutral tone.
 #' @return A validated `nautilus_overlay_trajectory` list.
 #' @seealso [overlayCameraControl()], [renderOverlayVideo()]
 #' @export
 overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.heading = FALSE,
-                                     color.by = NULL, show.legend = TRUE, reference.depth = "auto",
+                                     color.by = NULL, show.legend = TRUE,
                                      reference.marker = c("footprint", "drop-line", "none"),
                                      show.cardinal.labels = FALSE) {
   camera <- .as_control(camera, overlayCameraControl, "nautilus_overlay_camera", "camera")
@@ -49,15 +50,10 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
     if (!nzchar(color.by)) .abort("{.arg color.by} must name a numeric column.")
   }
   .assert_flag(show.legend, "show.legend")
-  if (!identical(reference.depth, "auto"))
-    .assert_number(reference.depth, "reference.depth", null_ok = TRUE)
   reference.marker <- match.arg(reference.marker)
   .assert_flag(show.cardinal.labels, "show.cardinal.labels")
-  if (show.cardinal.labels && is.null(reference.depth))
-    .abort("{.arg show.cardinal.labels} requires a reference grid.")
   structure(list(camera = camera, follow.heading = follow.heading, color.by = color.by,
-                 show.legend = show.legend, reference.depth = reference.depth,
-                 reference.marker = reference.marker, show.cardinal.labels = show.cardinal.labels),
+                 show.legend = show.legend, reference.marker = reference.marker, show.cardinal.labels = show.cardinal.labels),
             class = "nautilus_overlay_trajectory")
 }
 
@@ -339,7 +335,7 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
                              unit = "Hz", colour = "#af52de", window = 60),
     pseudo_trajectory = list(columns = c("pseudo_lon", "pseudo_lat", "pseudo_depth"),
                              type = "trajectory", label = "3D Reconstructed Trajectory", unit = "m",
-                             colour = "#30d158", window = 240)
+                             colour = "#30d158", window = Inf)
   )
 }
 
@@ -380,9 +376,10 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
   displayed <- switch(dashboard,
     validation = c("depth", "gyroscope"), `validation-compare` = "depth",
     focus = metrics[1L], metrics)
-  windows <- defaults[intersect(displayed, names(defaults)[is.finite(defaults)])]
-  if (!is.null(trajectory.view) && "pseudo_trajectory" %in% names(windows))
-    windows[["pseudo_trajectory"]] <- Inf
+  windowed <- names(defaults)[!is.na(defaults)]
+  windows <- defaults[intersect(displayed, windowed)]
+  if ("pseudo_trajectory" %in% names(windows))
+    trajectory.view <- trajectory.view %||% overlayTrajectoryControl()
   if (!is.null(metric.windows)) {
     if (!is.numeric(metric.windows) || !is.null(dim(metric.windows)) || !length(metric.windows) ||
         any(!is.finite(metric.windows)) || any(metric.windows <= 0))
@@ -396,7 +393,7 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
     } else {
       if (anyNA(keys) || any(!nzchar(keys)) || anyDuplicated(keys))
         .abort("{.arg metric.windows} names must be nonempty and unique.")
-      bad <- setdiff(keys, names(defaults)[is.finite(defaults)])
+      bad <- setdiff(keys, windowed)
       if (length(bad))
         .abort("{.arg metric.windows} names must identify scrolling modules: {.val {bad}} does not.")
       unused <- setdiff(keys, names(windows))
@@ -453,10 +450,8 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
     values <- if (metric == "vedba" && ".overlay_vedba" %in% names(clip)) clip$.overlay_vedba else clip[[metric]]
     ranges[[metric]] <- .overlayRange(values, metric)
   }
-  trajectory <- if ("pseudo_trajectory" %in% plan$metrics) {
-    if (is.null(plan$trajectory.view)) .preparePseudoTrajectory(clip, max.gap) else
-      .prepareObliqueTrajectory(clip, plan$trajectory.view, limits, max.gap)
-  }
+  trajectory <- if ("pseudo_trajectory" %in% names(plan$windows))
+    .prepareObliqueTrajectory(clip, plan$trajectory.view, limits, max.gap)
   layout <- if (plan$dashboard %in% c("general", "compact", "expanded", "focus"))
     .presentationLayout(plan)
   list(clip = clip, ranges = ranges, trajectory = trajectory, layout = layout, max.gap = max.gap)
@@ -541,7 +536,7 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
   if (spec$type == "dial") return(.drawDial(metric, .scalarValue(fd, metric), theme))
   if (spec$type == "trajectory")
     return(.drawPseudoTrajectory(context$trajectory, current_time, plan$windows[[metric]],
-                                 .scalarValue(fd, "heading"), theme, label = spec$label))
+                                 theme, label = spec$label))
   if (spec$type == "vedba")
     return(.drawVedbaPanel(clip, current_time, plan$windows[[metric]], .scalarValue(fd, metric),
                            theme, context$ranges[[metric]], context$max.gap))
@@ -758,104 +753,15 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
 }
 
 
-#' Project the whole pseudo-track once into a fixed local 3-D display coordinate system.
-#' @keywords internal
-#' @noRd
-.preparePseudoTrajectory <- function(clip, max.gap = .overlayGapLimit(clip)) {
-  ok <- is.finite(clip$pseudo_lon) & is.finite(clip$pseudo_lat) & is.finite(clip$pseudo_depth)
-  if (sum(ok) < 2L) return(list(available = FALSE))
-  lon0 <- stats::median(clip$pseudo_lon[ok]); lat0 <- stats::median(clip$pseudo_lat[ok])
-  xy <- .projLocal(clip$pseudo_lon, clip$pseudo_lat, lon0, lat0, 6371000)
-  east <- xy$e; north <- xy$n; depth <- clip$pseudo_depth
-  horizontal_span <- max(diff(range(east[ok])), diff(range(north[ok])), 1)
-  depth_span <- diff(range(depth[ok]))
-  vertical_exaggeration <- if (is.finite(depth_span) && depth_span > 0)
-    min(8, max(1, 0.38 * horizontal_span / depth_span)) else 1
-
-  # Fixed oblique camera: east runs mostly right, north recedes up-right, depth points down.
-  screen_x <- 0.866 * east - 0.5 * north
-  surface_y <- 0.25 * east + 0.433 * north
-  screen_y <- surface_y - vertical_exaggeration * depth
-  ok_screen <- ok & is.finite(screen_x) & is.finite(screen_y)
-  segment <- .overlaySegments(clip$datetime, ok_screen, max.gap)
-  xlim <- .paddedRange(c(screen_x[ok_screen], 0), 0.10)
-  ylim <- .paddedRange(c(screen_y[ok_screen], surface_y[ok_screen], 0), 0.10)
-  scale_m <- .niceScale(horizontal_span / 4)
-  list(available = TRUE, datetime = clip$datetime, east = east, north = north, depth = depth,
-       x = screen_x, y = screen_y, surface_y = surface_y, ok = ok_screen, xlim = xlim, ylim = ylim,
-       segment = segment, vertical_exaggeration = vertical_exaggeration, scale_m = scale_m)
-}
-
-
-#' Draw a stable pseudo-trajectory with past/future context, current point and a surface tie-line.
-#' @keywords internal
-#' @noRd
-.drawPseudoTrajectory <- function(track, current_time, win, heading, theme,
+# Draw the true-scale track, or an unavailable panel if the clip has insufficient geometry.
+.drawPseudoTrajectory <- function(track, current_time, win, theme,
                                   label = .overlayMetricRegistry()$pseudo_trajectory$label) {
-  if (is.null(track) || !isTRUE(track$available)) {
-    plot(0, 0, type = "n", axes = FALSE, ann = FALSE, xlim = c(0, 1), ylim = c(0, 1))
-    .drawPanelBackground(theme)
-    .drawMetricTitle(label, theme)
-    graphics::text(0.5, 0.5, "Trajectory unavailable", col = theme$muted, cex = 0.9)
-    return(invisible())
-  }
-  if (!is.null(track$camera))
+  if (isTRUE(track$available))
     return(.drawObliqueTrajectory(track, current_time, win, theme, label))
-  plot(0, 0, type = "n", axes = FALSE, ann = FALSE, xlim = track$xlim, ylim = track$ylim,
-       xaxs = "i", yaxs = "i", asp = 1)
+  plot(0, 0, type = "n", axes = FALSE, ann = FALSE, xlim = c(0, 1), ylim = c(0, 1))
   .drawPanelBackground(theme)
-  delta <- as.numeric(difftime(track$datetime, current_time, units = "secs"))
-  past <- which(track$ok & delta >= -win / 2 & delta <= 0)
-  future <- which(track$ok & delta > 0 & delta <= win / 2)
-  visible <- c(past, future)
-  .drawSegmentedTrack(track$x, track$surface_y, visible, track$segment,
-                      col = grDevices::adjustcolor("#64d2ff", 0.28), lwd = 0.8, lty = 2)
-  .drawSegmentedTrack(track$x, track$y, future, track$segment, col = theme$muted, lwd = 1.2, lty = 3)
-  .drawSegmentedTrack(track$x, track$y, past, track$segment, col = "#30d158", lwd = 2.6, lty = 1)
-  now <- .overlayTrackPosition(as.numeric(track$datetime), track$ok, track$segment, as.numeric(current_time))
-  if (!is.null(now)) {
-    position <- drop((1 - now$fraction) * c(track$x[now$left], track$y[now$left], track$surface_y[now$left]) +
-      now$fraction * c(track$x[now$right], track$y[now$right], track$surface_y[now$right]))
-    graphics::segments(position[1], position[3], position[1], position[2],
-                       col = grDevices::adjustcolor("#64d2ff", 0.55), lty = 2, lwd = 1)
-    graphics::points(position[1], position[3], pch = 1, cex = 0.7, col = "#64d2ff")
-    graphics::points(position[1], position[2], pch = 21, cex = 1.45,
-                     col = "white", bg = "#ff453a", lwd = 1.2)
-    if (is.finite(heading)) {
-      arrow_m <- max(track$scale_m * 0.6, 1)
-      de <- sin(heading * pi / 180) * arrow_m
-      dn <- cos(heading * pi / 180) * arrow_m
-      graphics::arrows(position[1], position[2], position[1] + 0.866 * de - 0.5 * dn,
-                       position[2] + 0.25 * de + 0.433 * dn, col = "#ffd60a", lwd = 1.8, length = 0.09)
-    }
-  }
-  usr <- graphics::par("usr")
-  sx <- usr[1] + diff(usr[1:2]) * 0.07; sy <- usr[3] + diff(usr[3:4]) * 0.09
-  dx <- 0.866 * track$scale_m; dy <- 0.25 * track$scale_m
-  graphics::segments(sx, sy, sx + dx, sy + dy, col = theme$text, lwd = 2)
-  graphics::text(sx + dx / 2, sy + dy + diff(usr[3:4]) * 0.035,
-                 sprintf("%s m", format(track$scale_m, trim = TRUE, scientific = FALSE)),
-                 col = theme$text, cex = 0.62)
-  graphics::text(usr[2] - diff(usr[1:2]) * 0.03, usr[4] - diff(usr[3:4]) * 0.06,
-                 sprintf("Depth \u00d7%.1f", track$vertical_exaggeration), adj = 1,
-                 col = theme$muted, cex = 0.65)
-  graphics::legend("bottomright", legend = c("Past", "Future", "Surface"),
-                   col = c("#30d158", theme$muted, grDevices::adjustcolor("#64d2ff", 0.55)),
-                   lty = c(1, 3, 2), lwd = c(2.2, 1.2, 0.8), bty = "n",
-                   text.col = theme$text, cex = 0.54, horiz = TRUE, inset = 0.015)
   .drawMetricTitle(label, theme)
-  invisible()
-}
-
-
-#' Draw only within contiguous valid pseudo-track segments, never across a sensor gap.
-#' @keywords internal
-#' @noRd
-.drawSegmentedTrack <- function(x, y, index, segment, col, lwd, lty) {
-  if (length(index) < 2L) return(invisible())
-  groups <- split(index, segment[index])
-  for (group in groups)
-    if (length(group) > 1L) graphics::lines(x[group], y[group], col = col, lwd = lwd, lty = lty)
+  graphics::text(0.5, 0.5, "Trajectory unavailable", col = theme$muted, cex = 0.9)
   invisible()
 }
 
@@ -898,38 +804,37 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
   depth.origin <- stats::median(depth[ok])
   xyz <- function(north, east, down) cbind(north, east, down - depth.origin)
   world <- list(path = xyz(north, east, depth))
-  depth.ticks <- pretty(range(depth[ok]), n = 4)
+  depth.range <- range(depth[ok])
+  floor.depth <- depth.range[2L] + max(2.5, 0.05 * diff(depth.range))
+  depth.limits <- c(depth.range[1L], floor.depth)
+  depth.ticks <- pretty(depth.limits, n = 4)
+  tolerance <- 8 * .Machine$double.eps * max(1, abs(depth.limits))
+  depth.ticks <- depth.ticks[depth.ticks >= depth.limits[1L] - tolerance &
+                             depth.ticks <= depth.limits[2L] + tolerance]
+  # Carry the axis endpoints separately from the labeled positions.
+  axis.depths <- c(depth.limits[1L], depth.ticks, depth.limits[2L])
   north.lim <- .paddedRange(north[ok], 0.06)
   east.lim <- .paddedRange(east[ok], 0.06)
   scale_m <- .niceScale(max(diff(north.lim), diff(east.lim)) / 4)
   corners <- expand.grid(north = north.lim, east = east.lim)[c(1, 2, 4, 3, 1), ]
 
-  floor.depth <- view$reference.depth
-  if (!is.null(floor.depth)) {
-    depth.range <- range(depth[ok])
-    if (identical(floor.depth, "auto"))
-      floor.depth <- max(max(depth.ticks), depth.range[2L] + 0.05 * max(diff(depth.range), 1))
-    if (floor.depth < depth.range[2L])
-      .abort("{.arg reference.depth} must be at least as deep as the deepest trajectory point in the clip.")
-    depth.ticks <- sort(unique(c(depth.ticks[depth.ticks < floor.depth], floor.depth)))
-    grid <- function(lim) {
-      steps <- floor(diff(lim) / (2 * scale_m))
-      mean(lim) + seq.int(-steps, steps) * scale_m
-    }
-    north.grid <- grid(north.lim)
-    east.grid <- grid(east.lim)
-    world$floor <- xyz(corners$north, corners$east, floor.depth)
-    world$grid.start <- rbind(xyz(north.grid, east.lim[1L], floor.depth),
-                              xyz(north.lim[1L], east.grid, floor.depth))
-    world$grid.end <- rbind(xyz(north.grid, east.lim[2L], floor.depth),
-                            xyz(north.lim[2L], east.grid, floor.depth))
-    world$footprint <- xyz(north, east, floor.depth)
-    if (view$show.cardinal.labels)
-      world$cardinals <- .referencePlaneCardinals(north.lim, east.lim, floor.depth - depth.origin)
+  grid <- function(lim) {
+    steps <- floor(diff(lim) / (2 * scale_m))
+    mean(lim) + seq.int(-steps, steps) * scale_m
   }
+  north.grid <- grid(north.lim)
+  east.grid <- grid(east.lim)
+  world$floor <- xyz(corners$north, corners$east, floor.depth)
+  world$grid.start <- rbind(xyz(north.grid, east.lim[1L], floor.depth),
+                            xyz(north.lim[1L], east.grid, floor.depth))
+  world$grid.end <- rbind(xyz(north.grid, east.lim[2L], floor.depth),
+                          xyz(north.lim[2L], east.grid, floor.depth))
+  world$footprint <- xyz(north, east, floor.depth)
+  if (view$show.cardinal.labels)
+    world$cardinals <- .referencePlaneCardinals(north.lim, east.lim, floor.depth - depth.origin)
   if (!view$follow.heading) {
     left.corner <- which.min(xyz(corners$north, corners$east, depth.origin) %*% camera$right)
-    world$depth.axis <- xyz(corners$north[left.corner], corners$east[left.corner], depth.ticks)
+    world$depth.axis <- xyz(corners$north[left.corner], corners$east[left.corner], axis.depths)
   }
   colors <- rep("#30d158", length(edges))
   color.scale <- NULL
@@ -966,7 +871,7 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
     radius.max <- max(radius, na.rm = TRUE)
     screen.y <- framing[, 3L] * camera$up[3L]
     span.y <- radius * sqrt(sum(camera$up[1:2]^2))
-    track$depth.axis <- cbind(-radius.max, (depth.ticks - depth.origin) * camera$up[3L])
+    track$depth.axis <- cbind(-radius.max, (axis.depths - depth.origin) * camera$up[3L])
     extent <- rbind(cbind(c(-radius.max, radius.max), range(screen.y - span.y, screen.y + span.y, na.rm = TRUE)),
                     track$depth.axis)
     track$world <- world
@@ -1044,30 +949,31 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
   .drawPanelBackground(theme)
   guide <- grDevices::adjustcolor(theme$muted, 0.42)
   usr <- graphics::par("usr")
-  if (!is.null(track$floor)) {
-    graphics::lines(track$floor, col = guide)
-    a <- track$grid.start
-    b <- track$grid.end
-    graphics::segments(a[, 1L], a[, 2L], b[, 1L], b[, 2L], col = grDevices::adjustcolor(theme$muted, 0.32))
-    if (is.null(track$cardinals)) {
-      graphics::text(mean(range(track$floor[, 1L])),
-                     min(track$floor[, 2L]) - 0.025 * diff(usr[3:4]),
-                     "Reference Plane", col = theme$muted, cex = 0.65)
-    } else {
-      paths <- track$cardinals
-      for (direction in c("N", "S", "E", "W")) {
-        glyph <- paths[rownames(paths) == direction, , drop = FALSE]
-        graphics::polypath(glyph[, 1L], glyph[, 2L], border = NA, rule = "evenodd",
-                           col = if (direction == "N") "#BE7A7E" else theme$muted)
-      }
+  graphics::lines(track$floor, col = guide)
+  a <- track$grid.start
+  b <- track$grid.end
+  graphics::segments(a[, 1L], a[, 2L], b[, 1L], b[, 2L], col = grDevices::adjustcolor(theme$muted, 0.32))
+  if (is.null(track$cardinals)) {
+    graphics::text(mean(range(track$floor[, 1L])),
+                   min(track$floor[, 2L]) - 0.025 * diff(usr[3:4]),
+                   "Reference Plane", col = theme$muted, cex = 0.65)
+  } else {
+    paths <- track$cardinals
+    for (direction in c("N", "S", "E", "W")) {
+      glyph <- paths[rownames(paths) == direction, , drop = FALSE]
+      graphics::polypath(glyph[, 1L], glyph[, 2L], border = NA, rule = "evenodd",
+                         col = if (direction == "N") "#BE7A7E" else theme$muted)
     }
   }
   if (abs(track$camera$up[3]) > 0.1) {
     axis <- track$depth.axis
+    labels <- format(track$depth.ticks, trim = TRUE, scientific = FALSE)
+    marks <- axis[seq_along(labels) + 1L, , drop = FALSE]
     tick <- 0.014 * diff(usr[1:2])
-    graphics::lines(axis, col = guide)
-    graphics::segments(axis[, 1L] - tick, axis[, 2L], axis[, 1L], axis[, 2L], col = guide)
-    graphics::text(axis[, 1L] - 1.4 * tick, axis[, 2L], track$depth.ticks, adj = 1, col = theme$muted, cex = 0.65)
+    graphics::lines(axis[c(1L, nrow(axis)), , drop = FALSE], col = guide)
+    graphics::segments(marks[, 1L] - tick, marks[, 2L], marks[, 1L], marks[, 2L], col = guide)
+    graphics::text(marks[, 1L] - 1.4 * tick, marks[, 2L], labels, adj = 1,
+                   col = theme$muted, cex = 0.65)
     graphics::text(axis[1L, 1L] - tick, axis[1L, 2L] + 0.035 * diff(usr[3:4]), "Depth (m)",
                    adj = 1, col = theme$muted, cex = 0.66)
   }
@@ -1079,7 +985,7 @@ overlayTrajectoryControl <- function(camera = overlayCameraControl(), follow.hea
   if (!is.null(position)) {
     interpolate <- function(x) (1 - position$fraction) * x[position$left, ] + position$fraction * x[position$right, ]
     current <- interpolate(track$path)
-    if (!is.null(track$footprint) && track$reference.marker != "none") {
+    if (track$reference.marker != "none") {
       footprint <- interpolate(track$footprint)
       if (track$reference.marker == "drop-line") {
         graphics::segments(current[1L], current[2L], footprint[1L], footprint[2L],

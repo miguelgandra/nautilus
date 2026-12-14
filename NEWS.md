@@ -8,6 +8,10 @@
   be shared across panels. The oblique trajectory supports a reference grid
   and footprint independently of `color.by`, which accepts any numeric sensor
   column. Use `orientation.display` to choose the model or dials.
+* Every pseudo-trajectory now uses true-scale 3D. The reference grid stays
+  below the deepest point in the clip by 5% of its depth range, with a minimum
+  offset of 2.5 m. The grid remains fixed during playback, including when a
+  rolling trail window is selected. Manual reference-grid depths have been removed.
 * Configure schematic animation with `motion = overlayMotionControl()`. The
   model catalog exposes the deformation and beat label, and custom models
   accept `deformation` and `beat.label`. The presets use WBF for manta and
