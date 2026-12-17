@@ -73,7 +73,7 @@ sup2 <- intToUtf8(0x00B2)   # superscript two: real CATS headers write "Accelero
 
 test_that("every reader entry exposes has_data, confirm and a composed detect", {
   r <- nautilus:::.readerFormats()
-  expect_setequal(names(r), c("cats", "little_leonardo"))
+  expect_setequal(names(r), c("cats", "little_leonardo", "technosmart"))
   for (k in names(r)) {
     expect_true(all(c("label", "has_data", "confirm", "detect") %in% names(r[[k]])), info = k)
     expect_true(is.function(r[[k]]$detect), info = k)

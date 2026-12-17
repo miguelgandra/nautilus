@@ -165,10 +165,10 @@ issues(deployments, severity = "error")  # errors requiring correction.
 # and units, imports available ancillary location data and attaches the validated
 # deployment metadata.
 
-# Standard CATS and CEiiA file layouts are recognised automatically, so no
-# explicit import mapping is required here. For non-standard data formats, an
-# import mapping can be supplied to identify the relevant sensor columns and
-# their units.
+# The default format, "cats", handles the CATS and CEiiA exports in this example.
+# Use "little_leonardo" for Little Leonardo or "technosmart" for TechnoSmart
+# archival CSV. Set format = "auto" to detect stock exports by deployment.
+# An import mapping can identify custom sensor columns and their units.
 
 # The validated deployments object provides both the deployment metadata and its
 # associated quality-control results. The sensor data are imported in their

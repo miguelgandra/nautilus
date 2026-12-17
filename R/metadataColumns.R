@@ -65,9 +65,8 @@
 #'   roll/pitch; towed tolerates resting offsets). Default `NULL`.
 #' @param tag_format Column naming each deployment's raw data format, so a single
 #'   [importTagData()] call can mix tag makes: it selects the reader per deployment and overrides that
-#'   call's `format` argument. Values are reader names: `"cats"`, `"little_leonardo"`. Mapping this role
-#'   is the explicit, quality-controlled alternative to automatic format detection. Default `NULL`
-#'   (every deployment uses the `format` argument).
+#'   call's `format` argument. Supported values are `"cats"`, `"little_leonardo"` and `"technosmart"`.
+#'   With the default `NULL`, every deployment uses the `format` argument.
 #' @param data_start Column holding the moment the logger began recording, as POSIXct. Needed only for
 #'   loggers whose files carry no clock - Little Leonardo tags, whose headers read
 #'   `START DATE 0000/00/00`, are the common case - where timestamps are generated from it and the

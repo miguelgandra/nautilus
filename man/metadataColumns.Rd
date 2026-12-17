@@ -98,9 +98,8 @@ roll/pitch; towed tolerates resting offsets). Default \code{NULL}.}
 
 \item{tag_format}{Column naming each deployment's raw data format, so a single
 \code{\link[=importTagData]{importTagData()}} call can mix tag makes: it selects the reader per deployment and overrides that
-call's \code{format} argument. Values are reader names: \code{"cats"}, \code{"little_leonardo"}. Mapping this role
-is the explicit, quality-controlled alternative to automatic format detection. Default \code{NULL}
-(every deployment uses the \code{format} argument).}
+call's \code{format} argument. Supported values are \code{"cats"}, \code{"little_leonardo"} and \code{"technosmart"}.
+With the default \code{NULL}, every deployment uses the \code{format} argument.}
 
 \item{data_start}{Column holding the moment the logger began recording, as POSIXct. Needed only for
 loggers whose files carry no clock - Little Leonardo tags, whose headers read

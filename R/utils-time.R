@@ -79,8 +79,8 @@
 
 #' Strictly parse raw clock text, honoring explicit offsets rather than accepting date prefixes
 #'
-#' Supported layouts are year-month-day (hyphens or slashes) with an optional time, and the CATS
-#' day.month.year + time layout. ISO datetime offsets are Z, +HH:MM or +HHMM. All patterns match the
+#' Supported layouts are year-month-day (hyphens or slashes) with an optional time, and day-month-year
+#' with dots (CATS) or slashes (TechnoSmart) and a time. ISO datetime offsets are Z, +HH:MM or +HHMM. All patterns match the
 #' complete value. Parse calendar fields in UTC first so the platform never guesses a DST fold/gap.
 #' @keywords internal
 #' @noRd
@@ -99,12 +99,14 @@
   day <- "[0-9]{4}-[0-9]{2}-[0-9]{2}"
   slash <- "[0-9]{4}/[0-9]{2}/[0-9]{2}"
   dotted <- "[0-9]{2}\\.[0-9]{2}\\.[0-9]{4}"
+  day_first_slash <- "[0-9]{2}/[0-9]{2}/[0-9]{4}"
   hm <- " ([01][0-9]|2[0-3]):[0-5][0-9]"
   sec <- ":[0-5][0-9](\\.[0-9]+)?"
   layouts <- list(
     c(paste0(day, hm, sec), "%Y-%m-%d %H:%M:%OS"),
     c(paste0(slash, hm, sec), "%Y/%m/%d %H:%M:%OS"),
     c(paste0(dotted, hm, sec), "%d.%m.%Y %H:%M:%OS"),
+    c(paste0(day_first_slash, hm, sec), "%d/%m/%Y %H:%M:%OS"),
     c(paste0(day, hm), "%Y-%m-%d %H:%M"),
     c(paste0(slash, hm), "%Y/%m/%d %H:%M"),
     c(day, "%Y-%m-%d"), c(slash, "%Y/%m/%d"))
@@ -120,14 +122,14 @@
     }
   }
   date_text <- sub(" .*", "", civil_text)
+  date_text <- sub("^([0-9]{2})[./]([0-9]{2})[./]([0-9]{4})$", "\\3-\\2-\\1", date_text)
   date_text <- gsub("/", "-", date_text, fixed = TRUE)
-  date_text <- sub("^([0-9]{2})\\.([0-9]{2})\\.([0-9]{4})$", "\\3-\\2-\\1", date_text)
   bad <- !matched | !is.finite(as.numeric(civil)) |
     is.na(civil) | format(civil, "%Y-%m-%d", tz = "UTC") != date_text
   bad[is.na(bad)] <- TRUE
   if (any(bad))
     .abort(c("Invalid or unsupported logger timestamp: {.val {utils::head(text[bad], 3L)}}.",
-             "i" = "Use a complete year-month-day clock (with optional ISO UTC offset), or CATS date + time; trailing text is not accepted."))
+             "i" = "Use a complete year-month-day clock (with optional ISO UTC offset), or CATS or TechnoSmart date + time; trailing text is not accepted."))
   out <- .POSIXct(rep(NA_real_, length(text)), zone$display)
   if (any(!has_offset)) out[!has_offset] <- .resolveCivilClock(civil[!has_offset], zone, ambiguous)
   for (offset in unique(suffix[has_offset])) {

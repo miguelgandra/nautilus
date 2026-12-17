@@ -1,5 +1,11 @@
 # nautilus 0.2.0
 
+## Archival tag import
+
+* `importTagData()` reads TechnoSmart archival CSV exports with `format = "technosmart"`
+  or `format = "auto"`. It keeps each sensor's recorded cadence and retains logger events
+  in the import processing record.
+
 ## Video rendering
 
 * `renderOverlayVideo()` adds configurable world and trajectory views through
@@ -226,7 +232,7 @@ magnetometer and gyroscope), with optional integration of onboard camera video.
   print method. It accepts objects, `.rds` paths, and collections. `updateTagMetadata()` replaces
   `updateBiometrics()`, merging safe descriptive edits or matching a corrections table by deployment ID.
   Processing state and computational inputs remain protected; manual edits do not alter processing history.
-* `importTagData()` reads each animal's multi-sensor CSVs, standardises sensor names and units, folds
+* `importTagData()` reads each deployment's sensor files, standardises sensor names and units, folds
   in Wildlife Computers location files, and stores everything as a `nautilus_tag` object (a `data.table`
   carrying a single consolidated metadata record; inspect it with `getTagMetadata()` and
   `processingHistory()`). Metadata deployments without a matching raw-data folder are now reported and
@@ -234,9 +240,9 @@ magnetometer and gyroscope), with optional integration of onboard camera video.
 * Updates to the shared exclusions log are deployment-scoped. A partial rerun refreshes current-state
   rows only for the deployments it evaluated and cannot erase exclusions belonging to the rest of the
   cohort.
-* `buildTagData()` constructs the same `nautilus_tag` from sensor data already in memory -- for tag
-  makes `importTagData()` does not read (e.g. Little Leonardo loggers), data exported from another tool,
-  or simulated data. It synthesises timestamps from a start time and rate when the raw has no clock, and
+* `buildTagData()` constructs the same `nautilus_tag` from sensor data already in memory, including
+  data parsed with a separate reader, exported from another tool, or simulated. It synthesises
+  timestamps from a start time and rate when the raw has no clock, and
   fully supports accelerometer-only tags (no magnetometer/gyroscope required).
 
 ## Cleaning, quality control and orientation

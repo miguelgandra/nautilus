@@ -34,8 +34,8 @@ importTagData(
 \item{sensor.subdirectory}{Subdirectory within each deployment folder holding the primary sensor
 files (default \code{"CMD"}). Change it to match your own folder layout.}
 
-\item{format}{Format of the raw tag data: \code{"cats"} (default), \code{"little_leonardo"}, or \code{"auto"} to
-identify each deployment from its own files. See Details.}
+\item{format}{Reader for the raw tag data. Choose \code{"cats"} (default), \code{"little_leonardo"}, or
+\code{"technosmart"}. Use \code{"auto"} to identify each deployment from its own files. See Details.}
 
 \item{wc.subdirectory}{Subdirectory holding paired Wildlife Computers data, or \code{NULL} (default) to
 inspect immediate subdirectories. Only files directly within the selected folder are read.
@@ -140,11 +140,17 @@ For data already in R, use \code{\link[=buildTagData]{buildTagData()}}.
 \details{
 \subsection{Data import and standardisation}{
 
-Each deployment folder is read with the reader corresponding to \code{format}. Two formats are supported:
-the CATS/CEiiA multi-sensor CSV export (\code{"cats"}), and Little Leonardo archival loggers
-(\code{"little_leonardo"}, an \verb{_A.txt} acceleration file with an optional \verb{_DT.txt} depth and temperature
-file). Little Leonardo loggers record no clock, so they additionally require a \code{data_start} entry in
-the metadata giving the recording start; see \code{\link[=metadataColumns]{metadataColumns()}}.
+Each deployment folder is read with the reader corresponding to \code{format}:
+\itemize{
+\item \code{"cats"} reads CATS/CEiiA multi-sensor CSV files in \code{sensor.subdirectory}.
+\item \code{"little_leonardo"} reads an \verb{_A.txt} acceleration file with an optional \verb{_DT.txt} depth,
+temperature and video-flag file. A \code{data_start} entry in the metadata anchors the recording clock.
+See \code{\link[=metadataColumns]{metadataColumns()}}.
+\item \code{"technosmart"} reads a comma-delimited archival \code{.csv} with \verb{Tag ID}, \code{Date}, \code{Time}, and
+recognised sensor columns. It looks in \code{sensor.subdirectory}, then the deployment folder, then
+its immediate subdirectories. Keep one matching export at the first matching location or set
+\code{sensor.subdirectory} to select the export's folder.
+}
 
 With \code{format = "auto"} the reader is selected separately for each deployment from its own files.
 Detection does not guess: a folder matching two readers, or none, is reported rather than assumed, so
@@ -175,10 +181,29 @@ directly rather than a rotation rate.}
 
 Format-specific column names and units are converted to this representation, and the original
 sampling rate is preserved. Unrecognised or explicitly excluded channels are not imported.
+\subsection{TechnoSmart archival CSV}{
+
+The header is the first line. \code{Date} and \code{Time} contain day/month/year and hours, minutes, seconds
+and fractional seconds. Use \code{timezone} to interpret the logger clock. \code{X}, \code{Y} and \code{Z} are
+acceleration in g, and \verb{Temp. (°C)} is temperature in degrees Celsius. \code{Press. (mBar)} is
+treated as gauge pressure so 100 mbar gives approximately 0.9945 m of seawater depth.
+The stock mapping interprets unlabelled \code{MagX}, \code{MagY} and \code{MagZ} as milligauss and divides by 10
+to obtain microtesla. The sample export's 1.5-unit increments match the magnetic sensitivity of
+the LSM303AGR used in the Axy-5. Use \code{import.mapping} to declare \code{"uT"} for an export already in
+microtesla. See the \href{https://doi.org/10.1186/s40317-024-00363-4}{Axy-5 hardware study} and the
+\href{https://www.st.com/resource/en/application_note/an4825-ultracompact-highperformance-ecompass-module-based-on-the-lsm303agr-stmicroelectronics.pdf#page=16}{sensor application note}.
+
+Blank or missing readings are kept as \code{NA} to preserve the native cadence of slower channels.
+The first sample at a repeated timestamp is retained, and timestamp gaps are preserved. The import
+processing record's \code{export} entry holds the logger \verb{Tag ID} and nonblank \code{Metadata} messages
+with their raw clock strings, including messages on duplicate rows. \code{ADC (raw)} and \verb{Batt. V. (V)}
+are export diagnostics. The deployment identifier comes from \code{metadata}.
 
 Data are imported in the tag's own axis frame. Rotating them into an animal-centred frame is a
 separate, explicit step, performed by \code{\link[=applyAxisMapping]{applyAxisMapping()}} and optionally checked against the data
 with \code{\link[=checkTagMapping]{checkTagMapping()}}. Orientation metrics computed before that step will not describe the animal.
+}
+
 }
 
 \subsection{Metadata}{
@@ -211,7 +236,8 @@ For unqualified clock strings, choose the clock the logger actually used. A fixe
 \code{"+01:00"} does not observe DST; \code{"Europe/Lisbon"} does. Repeated times require an explicit policy;
 missing, invalid, nonexistent or unsupported clock readings fail the deployment rather than being
 partially parsed or silently removed. Raw layouts are year-month-day (hyphens or slashes), with an
-optional \verb{HH:MM[:SS.fraction]} time, and CATS \code{day.month.year + HH:MM:SS.fraction}. ISO timestamps may use T.
+optional \verb{HH:MM[:SS.fraction]} time, CATS \code{day.month.year + HH:MM:SS.fraction}, and TechnoSmart
+\code{day/month/year + HH:MM:SS.fraction}. ISO timestamps may use T.
 Leading/trailing whitespace is accepted; unrelated trailing text is not.
 
 The stored column and \code{meta$sensors$timezone} share a display zone. \code{meta$sensors$clock} separately

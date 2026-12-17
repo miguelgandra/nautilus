@@ -22,9 +22,9 @@ interpreted. nautilus standardises this workflow in one place, while documenting
 processing steps required to transform raw sensor streams into consistent and reproducible
 datasets.
 
-The package imports depth, temperature, tri-axial acceleration, magnetometer and gyroscope
-data from **CATS**, **CEiiA** and **Little Leonardo** archival loggers, while remaining
-compatible with datasets already available in R. It can integrate positions and wet/dry
+The package reads archival exports from **CATS**, **CEiiA**, **Little Leonardo** and **TechnoSmart**
+and standardises the sensor channels each logger records. It also accepts datasets already
+available in R. It can integrate positions and wet/dry
 records from co-deployed **Wildlife Computers** satellite tags, align onboard camera
 footage with sensor recordings, and combine multiple data sources into a unified workflow
 for downstream analyses. nautilus was originally developed around CATS Diary and Camera
@@ -61,9 +61,8 @@ deployment.
 ## Organising a project
 
 nautilus does not enforce a specific project layout, but `importTagData()` expects the
-raw files from each deployment to be organised in a consistent way: each deployment
-should have its own folder, with files grouped by tag or data source. The structure
-below is the one used throughout the tutorials.
+raw files from each deployment to have their own folder, with files grouped by tag or
+data source. This example uses the CATS/CEiiA folder layout.
 
 The `data/` folder name is not required; it is simply used here as the recommended
 import root.
@@ -96,6 +95,15 @@ my-study/
 Each deployment folder must be named after the deployment ID used in your metadata
 table. This allows nautilus to associate raw files with the corresponding deployment
 information.
+
+| Export | `format` | Primary sensor files |
+| --- | --- | --- |
+| CATS / CEiiA | `"cats"` (default) | Multi-sensor `.csv` files in `sensor.subdirectory`, which defaults to `CMD`. |
+| Little Leonardo | `"little_leonardo"` | `_A.txt` and optional `_DT.txt` in the sensor subdirectory or deployment folder. Supply the recording start through the `data_start` metadata role. |
+| TechnoSmart | `"technosmart"` | One matching archival `.csv`. The reader checks the configured sensor subdirectory, then the deployment folder, then its immediate subdirectories. Set `timezone` to the logger clock's zone. |
+
+Use `format = "auto"` to detect stock exports by deployment. A mapped `tag_format` metadata
+value selects the reader for that deployment.
 
 By default, the metadata table is treated as the expected study roster. Deployments
 without a matching folder are reported and recorded in the shared exclusions log; use
@@ -349,7 +357,8 @@ library(nautilus)
 # --- Core sequence: prepare, clean, orient ----------------------------------
 deployments <- read.csv("deployments.csv")             # your deployment table
 meta <- checkDeploymentMetadata(deployments)           # validate deployment metadata
-tags <- importTagData(data.folders = "tag-data/",      # -> one nautilus_tag per animal
+tags <- importTagData(data.folders = list.dirs("tag-data", recursive = FALSE),
+                      format = "auto",                # detect the reader per deployment
                       metadata = meta)
 
 tags <- filterDeploymentData(tags)                     # trim to the on-animal period

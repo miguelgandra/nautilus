@@ -25,8 +25,8 @@
 #' @param data.folders Character vector of paths to deployment folders, one per deployment to import.
 #' @param sensor.subdirectory Subdirectory within each deployment folder holding the primary sensor
 #'   files (default `"CMD"`). Change it to match your own folder layout.
-#' @param format Format of the raw tag data: `"cats"` (default), `"little_leonardo"`, or `"auto"` to
-#'   identify each deployment from its own files. See Details.
+#' @param format Reader for the raw tag data. Choose `"cats"` (default), `"little_leonardo"`, or
+#'   `"technosmart"`. Use `"auto"` to identify each deployment from its own files. See Details.
 #' @param wc.subdirectory Subdirectory holding paired Wildlife Computers data, or `NULL` (default) to
 #'   inspect immediate subdirectories. Only files directly within the selected folder are read.
 #'   Set this argument to select a specific folder, including a nested path.
@@ -85,11 +85,16 @@
 #' @details
 #' ## Data import and standardisation
 #'
-#' Each deployment folder is read with the reader corresponding to `format`. Two formats are supported:
-#' the CATS/CEiiA multi-sensor CSV export (`"cats"`), and Little Leonardo archival loggers
-#' (`"little_leonardo"`, an `_A.txt` acceleration file with an optional `_DT.txt` depth and temperature
-#' file). Little Leonardo loggers record no clock, so they additionally require a `data_start` entry in
-#' the metadata giving the recording start; see [metadataColumns()].
+#' Each deployment folder is read with the reader corresponding to `format`:
+#'
+#' - `"cats"` reads CATS/CEiiA multi-sensor CSV files in `sensor.subdirectory`.
+#' - `"little_leonardo"` reads an `_A.txt` acceleration file with an optional `_DT.txt` depth,
+#'   temperature and video-flag file. A `data_start` entry in the metadata anchors the recording clock.
+#'   See [metadataColumns()].
+#' - `"technosmart"` reads a comma-delimited archival `.csv` with `Tag ID`, `Date`, `Time`, and
+#'   recognised sensor columns. It looks in `sensor.subdirectory`, then the deployment folder, then
+#'   its immediate subdirectories. Keep one matching export at the first matching location or set
+#'   `sensor.subdirectory` to select the export's folder.
 #'
 #' With `format = "auto"` the reader is selected separately for each deployment from its own files.
 #' Detection does not guess: a folder matching two readers, or none, is reported rather than assumed, so
@@ -119,6 +124,24 @@
 #'
 #' Format-specific column names and units are converted to this representation, and the original
 #' sampling rate is preserved. Unrecognised or explicitly excluded channels are not imported.
+#'
+#' ### TechnoSmart archival CSV
+#'
+#' The header is the first line. `Date` and `Time` contain day/month/year and hours, minutes, seconds
+#' and fractional seconds. Use `timezone` to interpret the logger clock. `X`, `Y` and `Z` are
+#' acceleration in g, and `Temp. (°C)` is temperature in degrees Celsius. `Press. (mBar)` is
+#' treated as gauge pressure so 100 mbar gives approximately 0.9945 m of seawater depth.
+#' The stock mapping interprets unlabelled `MagX`, `MagY` and `MagZ` as milligauss and divides by 10
+#' to obtain microtesla. The sample export's 1.5-unit increments match the magnetic sensitivity of
+#' the LSM303AGR used in the Axy-5. Use `import.mapping` to declare `"uT"` for an export already in
+#' microtesla. See the [Axy-5 hardware study](https://doi.org/10.1186/s40317-024-00363-4) and the
+#' [sensor application note](https://www.st.com/resource/en/application_note/an4825-ultracompact-highperformance-ecompass-module-based-on-the-lsm303agr-stmicroelectronics.pdf#page=16).
+#'
+#' Blank or missing readings are kept as `NA` to preserve the native cadence of slower channels.
+#' The first sample at a repeated timestamp is retained, and timestamp gaps are preserved. The import
+#' processing record's `export` entry holds the logger `Tag ID` and nonblank `Metadata` messages
+#' with their raw clock strings, including messages on duplicate rows. `ADC (raw)` and `Batt. V. (V)`
+#' are export diagnostics. The deployment identifier comes from `metadata`.
 #'
 #' Data are imported in the tag's own axis frame. Rotating them into an animal-centred frame is a
 #' separate, explicit step, performed by [applyAxisMapping()] and optionally checked against the data
@@ -153,7 +176,8 @@
 #' `"+01:00"` does not observe DST; `"Europe/Lisbon"` does. Repeated times require an explicit policy;
 #' missing, invalid, nonexistent or unsupported clock readings fail the deployment rather than being
 #' partially parsed or silently removed. Raw layouts are year-month-day (hyphens or slashes), with an
-#' optional `HH:MM[:SS.fraction]` time, and CATS `day.month.year + HH:MM:SS.fraction`. ISO timestamps may use T.
+#' optional `HH:MM[:SS.fraction]` time, CATS `day.month.year + HH:MM:SS.fraction`, and TechnoSmart
+#' `day/month/year + HH:MM:SS.fraction`. ISO timestamps may use T.
 #' Leading/trailing whitespace is accepted; unrelated trailing text is not.
 #'
 #' The stored column and `meta$sensors$timezone` share a display zone. `meta$sensors$clock` separately
@@ -666,7 +690,8 @@ importTagData <- function(data.folders,
     fmt_lab <- paste(unique(vapply(fmts, function(f) readers[[f]]$label, character(1))), collapse = " / ")
     .abort(c("No readable {fmt_lab} data was found in any of the {length(data.folders)} {.arg data.folders}.",
              "i" = "Check {.arg format} ({.val {fmts}}) matches your tags.",
-             "i" = "For CATS/CEiiA, each folder needs a {.field {sensor.subdirectory}} subdirectory holding sensor {.file .csv} files."))
+             if ("cats" %in% fmts)
+               c("i" = "For CATS/CEiiA, each folder needs a {.field {sensor.subdirectory}} subdirectory holding sensor {.file .csv} files.")))
   }
 
   ##############################################################################
@@ -856,6 +881,10 @@ importTagData <- function(data.folders,
         # the raw carries no clock: the recording start comes from the `data_start` metadata role
         start = if (!is.null(data.start.col)) animal_info[[data.start.col]][1] else NULL,
         timezone = timezone, exclude.channels = exclude_want, verbose = lvl >= 2L),
+      technosmart = read_technosmart(
+        folder = data.folders[i], sensor.subdirectory = sensor.subdirectory,
+        import.mapping = import.mapping, required.sensors = required.sensors,
+        timezone = timezone, ambiguous = ambiguous, exclude.channels = exclude_want),
       .abort("Unsupported tag format: {.val {fmt_i}}."))
 
     # skip this individual if no usable sensor data could be assembled. A "no sensor CSV" folder that
@@ -1153,6 +1182,7 @@ importTagData <- function(data.folders,
     for (nm in names(reader_ancillary)) meta$ancillary[[nm]] <- reader_ancillary[[nm]]
     import_params <- list(directory = data.folders[i], imported_columns = selected_cols,
                           timezone = meta$sensors$timezone, clock = res$clock)
+    if (!is.null(res$export)) import_params$export <- res$export
     if (!is.null(res$clock_correction)) {
       meta$sensors$clock_correction <- res$clock_correction
       import_params$clock_correction <- res$clock_correction

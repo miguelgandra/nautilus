@@ -489,6 +489,8 @@ NULL
   if (!length(files)) return(FALSE)
   map      <- .defaultMappings()
   map_norm <- .normalizeHeader(map$colname)
+  ts_map <- .technoSmartMappings()
+  ts_norm <- .normalizeHeader(ts_map$colname)
   for (f in files) {
     p <- .probeSensorCSV(f, map, map_norm)
     # >= 1 channel, not the accel triad: `.meetsRequirement(required.sensors = NULL)` accepts one channel,
@@ -496,7 +498,10 @@ NULL
     # "auto" - auto weaker than explicit is the worst failure mode for an opt-in convenience. Excluding the
     # date/time roles is what does the real work: it is why a WC sidecar with a bare `Date` column (which
     # resolves the CEiiA datetime row and nothing else) is not mistaken for sensor data.
-    if (!is.null(p) && p$has_dt && length(p$channels) >= 1L) return(TRUE)
+    # A TechnoSmart export can also carry a column whose name happens to match a CEiiA sensor. The
+    # TechnoSmart signature takes precedence for that file; a separate CATS CSV can still match.
+    if (!is.null(p) && p$has_dt && length(p$channels) >= 1L &&
+        is.null(.technoSmartProbe(f, ts_map, ts_norm))) return(TRUE)
   }
   FALSE
 }
@@ -530,7 +535,11 @@ NULL
     little_leonardo = list(
       label = "Little Leonardo",
       has_data = function(folder, sensor.subdirectory) .llDetect(folder, sensor.subdirectory),
-      confirm = .llConfirm)
+      confirm = .llConfirm),
+    technosmart = list(
+      label = "TechnoSmart",
+      has_data = .technoSmartHasData,
+      confirm = .technoSmartConfirm)
   ), .withDetect)
 }
 
@@ -1606,7 +1615,7 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
 #' @noRd
 
 .reportAssembly <- function(assembly, lvl = 1L) {
-  if (lvl < 2L) return(invisible(NULL))
+  if (lvl < 2L || is.null(assembly)) return(invisible(NULL))
   fmt <- function(n) if (is.na(n)) "-" else formatC(n, format = "d", big.mark = ",")
   if (length(assembly$decisions) > 1 || assembly$n_excluded > 0) {
     head <- sprintf("assembled %d CSV file(s)", assembly$n_files)

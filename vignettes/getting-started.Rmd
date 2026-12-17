@@ -66,9 +66,9 @@ your study needs.
 
 nautilus expects two inputs, plus an optional third:
 
-**1. Sensor files, one folder per animal.**
-Each deployment lives in its own folder, and the sensor CSVs sit in a subdirectory within
-it (named `"CMD"` by default). A study directory therefore looks like:
+**1. Sensor files, one folder per deployment.**
+Name each folder after the deployment ID in your metadata. In this CATS/CEiiA example,
+the sensor CSVs sit in `CMD`, the default `sensor.subdirectory`.
 
 ```
 tags/
@@ -135,12 +135,13 @@ library(nautilus)
 deployments <- read.csv("deployments.csv")
 meta <- checkDeploymentMetadata(deployments, columns = cols)
 
-# Import each animal's sensor CSVs into nautilus_tag objects.
-# `data.folders` points at the per-animal folders; `metadata` is the table above.
+# Import sensor files into one nautilus_tag per deployment.
+# `data.folders` points at the deployment folders.
 tags <- importTagData(
   data.folders        = list.dirs("tags", recursive = FALSE),
   sensor.subdirectory = "CMD",
-  metadata         = meta,
+  format              = "auto",
+  metadata            = meta,
   columns             = cols
 )
 ```
@@ -177,12 +178,21 @@ tags <- updateTagMetadata(tags, corrected_metadata,
                           columns = metadataColumns(traits = c("sex", "length_cm")))
 ```
 
-### If your data isn't a folder of CATS files
+### Other tag formats and data already in R
 
-`importTagData()` reads the CATS archival/camera format. If your tag is a different make (say a
-Little Leonardo logger), or your sensor data is already in R (exported from another tool, or parsed
-by your own reader), skip the file reader and build the `nautilus_tag` directly from a data frame with
-`buildTagData()`:
+`importTagData()` supports CATS/CEiiA (`format = "cats"`), Little Leonardo
+(`format = "little_leonardo"`), and TechnoSmart archival CSV (`format = "technosmart"`). Use
+`format = "auto"` for a collection of stock exports from several makes. To select a reader for an
+individual deployment, map its `tag_format` column with `metadataColumns()`.
+
+Supply the recording start in the `data_start` metadata role for Little Leonardo. For TechnoSmart,
+set `timezone` to the logger's clock zone and keep one matching archival CSV in the selected sensor
+folder. The TechnoSmart reader also looks in the deployment folder and its immediate subdirectories.
+Slower pressure, temperature and magnetometer readings stay on their original timestamps, with
+missing values between readings.
+
+When your sensor data is already in R, build the `nautilus_tag` from a data frame with
+`buildTagData()`.
 
 ```{r byo}
 # a data frame with one row per sample: a POSIXct `datetime` (or a start time + rate for
@@ -383,7 +393,8 @@ each deployment is written to disk instead of being kept in memory, and the func
 ```{r at-scale}
 paths <- importTagData(
   data.folders = list.dirs("tags", recursive = FALSE),
-  metadata  = meta,
+  format       = "auto",
+  metadata     = meta,
   columns      = cols,
   return.data  = FALSE,
   output.dir   = "processed"

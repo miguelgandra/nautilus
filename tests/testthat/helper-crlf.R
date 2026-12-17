@@ -15,6 +15,6 @@
 .write_crlf <- function(lines, path) {
   con <- file(path, open = "wb")
   on.exit(close(con), add = TRUE)
-  writeLines(lines, con, sep = "\r\n")
+  writeLines(lines, con, sep = "\r\n", useBytes = TRUE)
   invisible(path)
 }
