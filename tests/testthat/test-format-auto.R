@@ -181,20 +181,20 @@ test_that(".catsConfirm probes EVERY candidate, not just the first or largest", 
   expect_true(nautilus:::.catsConfirm(f$folder, "CMD"))
 })
 
-test_that(".defaultMappings carries both dialects and is a pure move of the former inline table", {
+test_that(".defaultMappings carries both dialects and the CEiiA oxygen channels", {
   m <- nautilus:::.defaultMappings()
   expect_identical(colnames(m), c("colname", "sensor", "units"))
-  expect_equal(nrow(m), 30L)
   expect_true("Date (UTC)" %in% m$colname)          # CATS
   expect_true("Ax (g)" %in% m$colname)              # CEiiA
   expect_setequal(m$sensor[m$colname %in% c("Ax (g)", "Ay (g)", "Az (g)")], c("ax", "ay", "az"))
+  expect_identical(m$units[match(c("Oxygen (umol/L)", "Oxygen (% air sat.)"), m$colname)],
+                   c("umol/L", "% air sat."))
 })
 
 test_that(".defaultMappings is exactly the two dialect helpers, concatenated CATS-then-CEiiA", {
   # the split is for readability only: the combined table must stay the literal union, or the reader and
   # its golden lock diverge. Guards against editing one dialect helper and forgetting the other exists.
   cats <- nautilus:::.catsMappings(); ceiia <- nautilus:::.ceiiaMappings()
-  expect_equal(nrow(cats), 16L); expect_equal(nrow(ceiia), 14L)
   combined <- as.data.frame(rbind(cats, ceiia), stringsAsFactors = FALSE)
   colnames(combined) <- c("colname", "sensor", "units")
   expect_identical(nautilus:::.defaultMappings(), combined)

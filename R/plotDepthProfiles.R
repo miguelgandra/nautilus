@@ -23,6 +23,9 @@
 #'   data.frame, or a list of them (see [processTagData()]).
 #' @param color.by Character. Name of the column mapped to colour. Default `"temp"`.
 #'   A constant channel uses a uniform trace without a colour bar.
+#'   Use `"oxygen"` for dissolved oxygen concentration or `"oxygen_sat"` for percent air saturation.
+#'   Sparse oxygen readings appear as coloured points, with the surrounding depth trace in a neutral
+#'   colour when `geom` includes a line.
 #' @param color.label Character. Legend title for `color.by`. `NULL` (default) derives a sensible label
 #'   (e.g. a degree-Celsius temperature label for `"temp"`).
 #' @param color.pal Character vector of colours for the mapped variable, overriding the theme. `NULL`

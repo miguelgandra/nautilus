@@ -33,6 +33,8 @@
 #'   `1`); `NULL` retains the original frequency. Movement metrics are calculated at the original
 #'   sampling frequency before downsampling, so accuracy is unaffected, but short transient events are
 #'   attenuated by the binning and may not be recoverable from the downsampled data.
+#'   Oxygen channels stay sparse. Bins with multiple finite oxygen observations take their mean,
+#'   and empty bins stay `NA`. The source readings, timestamps and QC flags remain in tag metadata.
 #' @param orientation.algorithm Method used to estimate body orientation. `"tilt_compass"` (default)
 #'   estimates orientation from the accelerometer and magnetometer; `"madgwick"` uses accelerometer,
 #'   magnetometer and gyroscope data through a nine-axis sensor-fusion algorithm. The latter requires
@@ -1823,7 +1825,7 @@ processTagData <- function(data,
 
     # select columns to keep (raw channels that are absent for partial sensor sets,
     # e.g. no gyroscope/magnetometer/temperature, are dropped via the intersect below)
-    metrics <- c("temp","depth","ax", "ay", "az", "gx", "gy", "gz", "mx", "my", "mz",
+    metrics <- c("temp","depth", .oxygenChannels(), "ax", "ay", "az", "gx", "gy", "gz", "mx", "my", "mz",
                  "accel","odba","vedba","jerk","roll", "pitch", "heading",
                  "surge", "sway", "heave", rate.cols, "turning_angle",
                  "paddle_freq", "paddle_speed")          # paddle cols kept only when present (dropped by intersect below)
@@ -1865,6 +1867,10 @@ processTagData <- function(data,
 
         # aggregate numeric metrics using arithmetic mean
         processed_data <- individual_data[, lapply(.SD, mean, na.rm=TRUE), by = datetime, .SDcols = numeric_cols]
+        for (channel in intersect(.oxygenChannels(), numeric_cols)) {
+          missing <- which(is.nan(processed_data[[channel]]))
+          if (length(missing)) data.table::set(processed_data, i = missing, j = channel, value = NA_real_)
+        }
 
         # aggregate orientation metrics: roll and heading wrap (circular mean), but
         # pitch is bounded [-90, 90] and does not wrap (ordinary mean)

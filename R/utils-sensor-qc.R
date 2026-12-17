@@ -11,13 +11,13 @@
 #' @noRd
 .integrityChecks <- function() c("duplication", "dead", "saturation", "mag.plausibility",
                                  "mag.break", "accel.scale", "gyro.bias", "paddle.contamination",
-                                 "dropout")
+                                 "dropout", "oxygen.status")
 
 #' Checks whose findings describe the RECORD rather than a channel's trustworthiness, and which `apply`
 #' therefore never acts on. They are still graded and reported; only the exclusion is barred.
 #' @keywords internal
 #' @noRd
-.integrityAdvisoryChecks <- function() c("mag.break")
+.integrityAdvisoryChecks <- function() c("mag.break", "oxygen.status")
 
 #' The sensor families (channel triplets) used across the integrity checks.
 #' @keywords internal
@@ -28,8 +28,9 @@
 #' `f(x, ctx) -> rows`, where `ctx` carries the families, sampling rate and paddle-wheel flag.
 #' @keywords internal
 #' @noRd
-.runIntegrityChecks <- function(x, fs, checks, control, paddle_wheel = NA) {
-  ctx <- list(fams = .imuFamilies(), fs = fs, paddle_wheel = paddle_wheel, control = control, psd = NULL)
+.runIntegrityChecks <- function(x, fs, checks, control, paddle_wheel = NA, datetime.col = "datetime") {
+  ctx <- list(fams = .imuFamilies(), fs = fs, paddle_wheel = paddle_wheel, control = control,
+              datetime.col = datetime.col, psd = NULL)
   # the magnetometer Welch PSD is computed ONCE here and reused by the paddle check (and available to the
   # spectrum plot), rather than a full-series FFT recomputed per axis - the main speed + legibility fix.
   if ("paddle.contamination" %in% checks && is.finite(fs) && fs > 0 && !isTRUE(paddle_wheel)) {
@@ -39,7 +40,8 @@
   engine <- list(duplication = .icheckDuplication, dead = .icheckDead, saturation = .icheckSaturation,
                  mag.plausibility = .icheckMagPlausibility, mag.break = .icheckMagBreak,
                  accel.scale = .icheckAccelScale,
-                 gyro.bias = .icheckGyroBias, paddle.contamination = .icheckPaddle, dropout = .icheckDropout)
+                 gyro.bias = .icheckGyroBias, paddle.contamination = .icheckPaddle, dropout = .icheckDropout,
+                 oxygen.status = .icheckOxygenStatus)
   rows <- lapply(intersect(names(engine), checks), function(ck) engine[[ck]](x, ctx))
   out <- do.call(rbind, rows)
   if (is.null(out)) .emptyIntegrityIssues() else out
@@ -83,7 +85,7 @@
   # would make `dropout` fire on every working paddle wheel. This check is safe because it filters to
   # the finite values before testing them.
   paddle <- c("paddle_speed", "paddle_freq")
-  cand <- intersect(c(unlist(unname(ctx$fams)), "temp", paddle), names(x))
+  cand <- intersect(c(unlist(unname(ctx$fams)), "temp", paddle, .oxygenChannels()), names(x))
   for (ch in cand) {
     v <- x[[ch]]; v <- v[is.finite(v)]
     if (length(v) < 10L) next
@@ -336,6 +338,34 @@
       rows <- rbind(rows, .integrityIssue(ch, "dropout", "info", round(frac, 3),
                     sprintf("%s is missing (NA) for %.0f%% of the deployment", ch, 100 * frac)))
   }
+  for (ch in intersect(.oxygenChannels(), names(x))) {
+    t <- as.numeric(x[[ctx$datetime.col]][is.finite(x[[ch]])])
+    gaps <- diff(sort(unique(t[is.finite(t)])))
+    if (length(gaps) < 2L) next
+    interval <- stats::median(gaps)
+    missing <- sum(pmax(0, round(gaps / interval) - 1))
+    frac <- missing / (missing + length(gaps) + 1L)
+    if (frac > ctx$control$dropout.info)
+      rows <- rbind(rows, .integrityIssue(ch, "dropout", "info", round(frac, 3),
+                    sprintf("%s is missing at %.0f%% of its expected observation times", ch, 100 * frac)))
+  }
+  rows
+}
+
+#' Report optode flags for the portion of the record being checked
+#' @keywords internal
+#' @noRd
+.icheckOxygenStatus <- function(x, ctx) {
+  rows <- .emptyIntegrityIssues()
+  samples <- .getMeta(x)$ancillary$oxygen_qc$data
+  if (is.null(samples) || !nrow(samples)) return(rows)
+  span <- range(x[[ctx$datetime.col]])
+  q <- samples$quality[samples$retained_at_import & samples$datetime >= span[1L] & samples$datetime <= span[2L]]
+  bad <- sum(q == "invalid")
+  flagged <- sum(q == "flagged")
+  if (bad + flagged > 0L)
+    rows <- .integrityIssue("oxygen", "oxygen.status", "info", bad + flagged,
+                           sprintf("%d invalid and %d flagged optode readings", bad, flagged))
   rows
 }
 
@@ -426,6 +456,8 @@
     hint = "Rotations average out, so each gyro axis should sit near 0 (dotted); a persistent offset (solid line off zero) is a sensor bias."),
   paddle.contamination = list(label = "Pad", title = "Magnetometer spectrum",
     hint = "A sharp peak in the amber paddle band (above the grey tail-beat band, below Nyquist) can be an undocumented paddle wheel; the tail-beat band is expected and ignored."),
+  oxygen.status = list(label = "O2 QC", title = "Optode status",
+    hint = "Raw optode flags and measurement failures are preserved with observation timestamps."),
   dropout = list(label = "Drop", title = "Channel availability",
     hint = "A channel missing (NA) for most of the deployment is effectively absent; bars past the dashed line are unusable channels."))
 
@@ -819,7 +851,7 @@
 
   time_diffs <- round(as.numeric(diff(times), units = "secs"), 6)
   nominal_interval <- stats::median(time_diffs, na.rm = TRUE)
-  sampling_freq <- round(1 / nominal_interval, 1)
+  sampling_freq <- if (sensor.col %in% .oxygenChannels()) 1 / nominal_interval else round(1 / nominal_interval, 1)
   dt_secs <- c(NA, as.numeric(diff(times), units = "secs"))
   value_diff <- c(NA, diff(v))
 
@@ -904,6 +936,33 @@
        sampling_freq = sampling_freq, flagged_outliers = sort(unique(flagged_outliers)),
        interpolated_outliers = sort(unique(interpolated_outliers)), block_indices = sort(unique(block_indices)),
        repaired = v)
+}
+
+#' Evaluate oxygen changes between optode observations, within continuous runs
+#' @keywords internal
+#' @noRd
+.detectOxygenAnomalies <- function(dt, channel, datetime.col, control) {
+  v <- dt[[channel]]
+  invalid <- which(!is.na(v) & (!is.finite(v) | v < 0))
+  observed <- which(is.finite(v) & v >= 0)
+  elapsed <- diff(as.numeric(dt[[datetime.col]][observed]))
+  interval <- if (any(elapsed > 0)) stats::median(elapsed[elapsed > 0]) else NA_real_
+  runs <- split(observed, cumsum(c(0L, elapsed <= 0 | elapsed > 1.5 * interval))[seq_along(observed)])
+  runs <- Filter(function(i) length(i) >= 3L, runs)
+  scans <- lapply(runs, function(i) .detectChannelAnomalies(dt[i], channel, datetime.col, control, FALSE))
+  map <- function(field) as.integer(unlist(Map(function(i, r) i[r[[field]]], runs, scans), use.names = FALSE))
+  flagged <- sort(unique(c(invalid, map("flagged_outliers"))))
+  blocks <- map("block_indices")
+  seconds <- sum(vapply(scans, `[[`, numeric(1), "affected_secs"))
+  if (is.finite(interval)) seconds <- seconds + length(invalid) * interval
+  span <- diff(range(as.numeric(dt[[datetime.col]])))
+  v[flagged] <- NA_real_
+  list(anomalies = length(flagged) > 0L, n_corr = length(flagged), affected_secs = seconds,
+       pct_affected = if (is.finite(span) && span > 0) 100 * seconds / span else 0,
+       spikes = length(setdiff(flagged, blocks)), block_values = length(blocks),
+       severity = if (length(blocks)) "warning" else if (length(flagged)) "info" else NA_character_,
+       sampling_freq = 1 / interval, flagged_outliers = flagged, interpolated_outliers = integer(0),
+       block_indices = blocks, repaired = v)
 }
 
 #' One detailed-verbose line for a channel's outcome.

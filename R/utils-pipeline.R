@@ -321,7 +321,7 @@
 
 .sensorChannels <- function() {
   c("ax", "ay", "az", "gx", "gy", "gz", "mx", "my", "mz",
-    "depth", "temp", "paddle_speed", "paddle_freq")
+    "depth", "temp", .oxygenChannels(), "paddle_speed", "paddle_freq")
 }
 
 

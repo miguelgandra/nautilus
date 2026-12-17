@@ -33,7 +33,10 @@ plotDepthProfiles(
 data.frame, or a list of them (see \code{\link[=processTagData]{processTagData()}}).}
 
 \item{color.by}{Character. Name of the column mapped to colour. Default \code{"temp"}.
-A constant channel uses a uniform trace without a colour bar.}
+A constant channel uses a uniform trace without a colour bar.
+Use \code{"oxygen"} for dissolved oxygen concentration or \code{"oxygen_sat"} for percent air saturation.
+Sparse oxygen readings appear as coloured points, with the surrounding depth trace in a neutral
+colour when \code{geom} includes a line.}
 
 \item{color.label}{Character. Legend title for \code{color.by}. \code{NULL} (default) derives a sensible label
 (e.g. a degree-Celsius temperature label for \code{"temp"}).}

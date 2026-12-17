@@ -84,9 +84,10 @@ Reorienting the axes is a later, deliberate step - see \code{\link[=applyAxisMap
 \subsection{Sensor columns}{
 
 One row per sample. Channels should use the canonical names \code{ax}, \code{ay}, \code{az}, \code{gx}, \code{gy}, \code{gz},
-\code{mx}, \code{my}, \code{mz}, \code{depth}, \code{temp}, \code{paddle_speed} and \code{paddle_freq}; whichever are present are
+\code{mx}, \code{my}, \code{mz}, \code{depth}, \code{temp}, \code{oxygen}, \code{oxygen_sat}, \code{paddle_speed} and \code{paddle_freq}; whichever are present are
 recorded in the tag's metadata. Columns under other names can be renamed on the way in with
 \code{sensor.mapping}. At least one sensor channel is required.
+Supply \code{oxygen} in micromoles per litre and \code{oxygen_sat} in percent air saturation.
 }
 
 \subsection{Timestamps}{

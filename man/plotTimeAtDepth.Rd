@@ -28,9 +28,10 @@ plotTimeAtDepth(
 \arguments{
 \item{data}{Processed data: \code{.rds} paths, a single \code{nautilus_tag} / data.frame, or a list of them.}
 
-\item{variable}{Character. \code{"depth"} (default), \code{"temp"}, or \code{c("depth","temp")} for both. A depth
-axis is drawn downwards, shallowest at the top; every other variable keeps the conventional
-orientation, so a temperature panel runs coldest at the bottom.}
+\item{variable}{Character. One or more of \code{"depth"} (default), \code{"temp"}, \code{"oxygen"},
+\code{"oxygen_sat"}, or other numeric columns. Depth is drawn shallowest at the top. Other variables
+use the conventional orientation. Oxygen profiles weight finite measurements by their observation
+intervals, with the same cap on long gaps.}
 
 \item{group.by}{Grouping factor for faceting: a column name (in the data or the tag metadata, e.g. mapped
 at import via \code{\link[=metadataColumns]{metadataColumns()}}), a named \code{id -> group} vector, or a two-column
@@ -44,7 +45,7 @@ individuals).}
 
 \item{bin.width, breaks, n.bins}{Bin definition. \code{breaks} gives explicit (possibly non-uniform) edges;
 else \code{bin.width} (uniform) or \code{n.bins} pretty bins; else a smart per-variable default (surface-fine
-for depth, uniform for temperature).}
+for depth, uniform for temperature and oxygen).}
 
 \item{gap.factor}{Numeric >= 1. A sample-to-next interval beyond \code{gap.factor} x the median interval
 is treated as a gap and credited only that median interval. Default 3.}

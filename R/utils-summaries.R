@@ -225,6 +225,13 @@
     check.names           = FALSE
   )
 
+  for (channel in intersect(.oxygenChannels(), names(dt))) {
+    out[[paste0(channel, "_n")]] <- sum(is.finite(dt[[channel]]))
+    out[[paste0(channel, "_mean")]] <- cstat(channel, mean)
+    out[[paste0(channel, "_min")]] <- cstat(channel, min)
+    out[[paste0(channel, "_max")]] <- cstat(channel, max)
+  }
+
   # Requested deployment metadata and biometric traits, read through the shared declaration so a
   # processed deployment and a roster-only one are filled from the same list of fields.
   mb <- .summaryMetaRow(meta, meta.req$fields, meta.req$traits)
@@ -387,9 +394,15 @@
 # nautilus_summary class + print method ########################################
 ################################################################################
 
-#' A 0-row data frame carrying the exact column schema (and types) that `.summarize` produces, used to
-#' seed an empty summary so the typed contract and roster completion still work when no deployment yields a
-#' row. Keep in sync with the `data.frame(...)` at the end of `.summarize`.
+#' Optional oxygen columns, included when the cohort has oxygen data
+#' @keywords internal
+#' @noRd
+.summaryOxygenCols <- function() {
+  as.vector(sapply(.oxygenChannels(), function(ch) paste0(ch, c("_n", "_mean", "_min", "_max"))))
+}
+
+#' A 0-row data frame carrying the fixed schema and types that `.summarize` produces. It seeds an
+#' empty summary so the typed contract and roster completion work even if no deployment yields a row.
 #' @keywords internal
 #' @noRd
 .summaryTemplate <- function() {
@@ -966,6 +979,10 @@ format.nautilus_summary <- function(x, style = c("internal", "report", "concise"
     dive_depth_max_m = "Max dive depth (m)", dives_incomplete = "Incompl. dives (n)",
     dives_truncated = "Truncated dives (n)", dives_gapped = "Gapped dives (n)")
   dict <- if (identical(style, "concise")) concise else report
+  dict <- c(dict, oxygen_n = "Dissolved oxygen observations (n)", oxygen_mean = "Mean oxygen (\u00b5mol/L)",
+            oxygen_min = "Min oxygen (\u00b5mol/L)", oxygen_max = "Max oxygen (\u00b5mol/L)",
+            oxygen_sat_n = "Oxygen saturation observations (n)", oxygen_sat_mean = "Mean saturation (% air sat.)",
+            oxygen_sat_min = "Min saturation (% air sat.)", oxygen_sat_max = "Max saturation (% air sat.)")
   out <- unname(dict[cols])
   miss <- is.na(out)
   if (any(miss)) out[miss] <- vapply(cols[miss], function(s) {
@@ -1052,7 +1069,7 @@ print.nautilus_summary <- function(x, ...) {
   deploy   = character(0),                    # the requested metadata fields, in vocabulary order
   record   = c("record_start", "record_end", "record_duration_h", "status", "status_reason", "processing_status"),
   coverage = c("n_samples", "sampling_hz", "n_positions", "video_duration_h"),
-  habitat  = c("depth_mean", "depth_max", "temp_mean", "temp_min", "temp_max"),
+  habitat  = c("depth_mean", "depth_max", "temp_mean", "temp_min", "temp_max", .summaryOxygenCols()),
   movement = c("vedba_mean", "odba_mean", "tbf_mean", "tbf_method", "pct_swimming",
                "speed_mean", "speed_max", "descent_rate_max", "ascent_rate_max"),
   dives    = .summaryDiveCols())

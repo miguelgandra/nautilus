@@ -98,6 +98,10 @@
 #' channels are recognised and left at their own cadence rather than being densified onto every grid
 #' point, which would turn a once-per-second measurement into a spuriously high-resolution one and make
 #' its empty rows look like missing data in the coverage statistics.
+#' `oxygen` and `oxygen_sat` are assigned to the nearest grid points independently of IMU rows.
+#' When two oxygen observations share a grid point, the nearest is retained and the collision is
+#' counted in `processingHistory()`. Original logger times and flags remain in the oxygen QC stream.
+#' Empty oxygen grid points stay missing, including records with very few oxygen observations.
 #'
 #' ## Records already on a regular grid
 #'
@@ -403,6 +407,7 @@ regularizeTimeSeries <- function(data,
     needs_regularization <- any(abs(time_diffs - nominal_interval) > time_threshold, na.rm = TRUE)
 
     # apply regularization if required
+    oxygen_grid <- NULL
     if (needs_regularization) {
 
       # number of irregular intervals + the longest gap (for the irregularities line)
@@ -429,7 +434,7 @@ regularizeTimeSeries <- function(data,
       individual_data[, obs_datetime := .SD[[1]], .SDcols = datetime.col]
 
       # define which columns to transfer from original data (excluding datetime and ID)
-      cols_to_copy <- setdiff(names(individual_data), c(datetime.col, id.col))
+      cols_to_copy <- setdiff(names(individual_data), c(datetime.col, id.col, .oxygenChannels()))
 
       # set keys for rolling join
       data.table::setkeyv(individual_data, datetime.col)
@@ -457,6 +462,11 @@ regularizeTimeSeries <- function(data,
       data_cols <- setdiff(names(complete_data), c(datetime.col, id.col, "obs_datetime", "time_diff"))
       for (col in data_cols) {
         complete_data[!valid_matches, (col) := NA]
+      }
+      oxygen_grid <- .placeOxygenOnGrid(complete_data, individual_data, datetime.col, nominal_interval)
+      for (channel in names(oxygen_grid)) {
+        n_collisions <- oxygen_grid[[channel]][["collisions"]]
+        if (n_collisions) .log_skip(lvl, channel, ": ", n_collisions, " observations sharing grid slots")
       }
 
       # temporal displacement of the kept (observed) grid points = how far each was pulled from its
@@ -492,7 +502,8 @@ regularizeTimeSeries <- function(data,
     # below: it densifies the channel ~20x with interpolated values indistinguishable from observations
     # (which downstream pooled statistics then count as independent samples), and it makes almost every grid
     # row look "missing" in the coverage tally, raising a false "critical" status.
-    sub_rate  <- vapply(sensor_cols, function(col) .channelCadence(complete_data[[col]]) > 1.5, logical(1))
+    sub_rate <- vapply(sensor_cols, function(col) col %in% .oxygenChannels() ||
+                        .channelCadence(complete_data[[col]]) > 1.5, logical(1))
     grid_cols <- sensor_cols[!sub_rate]                       # sampled at (or near) the grid rate
     slow_cols <- sensor_cols[sub_rate]                        # genuinely slower: left at their own cadence
 
@@ -621,6 +632,8 @@ regularizeTimeSeries <- function(data,
                                 n_interpolated = n_interp, n_gap = n_gap,
                                 pct_interpolated = round(pct_interp, 2), pct_gap = round(pct_gap, 2),
                                 status = m$status, largest_gap_s = round(m$largest_gap_s, 1))
+      if (length(oxygen_grid))
+        meta$processing[[length(meta$processing)]]$oxygen_grid <- oxygen_grid
       complete_data <- .restoreMeta(complete_data, meta)
     }
 

@@ -28,7 +28,8 @@ data.frame, or a list of them (see \code{\link[=processTagData]{processTagData()
 
 \item{metrics}{Character vector of metric columns to plot (one panel each), in order. \code{NULL} (default)
 auto-selects the kinematic / effort metrics present in the first deployment
-(whichever \verb{tbf_hz_*} backends ran, \code{paddle_speed}, \code{speed}, \code{vedba}, \code{odba}, \code{vertical_velocity}).}
+(whichever \verb{tbf_hz_*} backends ran, \code{paddle_speed}, \code{speed}, \code{vedba}, \code{odba}, \code{vertical_velocity}).
+Request \code{"oxygen"} or \code{"oxygen_sat"} to plot distributions of the available oxygen measurements.}
 
 \item{labels}{Named character vector mapping a metric to its axis label. Any metric not named here
 falls back to a built-in label (e.g. \code{"Tail-beat frequency (Hz)"}) or the column name.}

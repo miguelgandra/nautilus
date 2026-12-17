@@ -174,6 +174,8 @@ Recognised sensor channels are mapped to a common \pkg{nautilus} vocabulary:
 \item{\code{mx}, \code{my}, \code{mz}}{Tri-axial magnetic field, in microtesla, where a magnetometer is present.}
 \item{\code{depth}}{Depth, in metres.}
 \item{\code{temp}}{Water temperature, in degrees Celsius, where a suitable channel is available.}
+\item{\code{oxygen}, \code{oxygen_sat}}{Dissolved oxygen concentration in micromoles per litre and oxygen
+saturation as percent air saturation, respectively.}
 \item{\code{paddle_freq}}{Paddle-wheel rotation frequency, in Hz, where the tag recorded one.}
 \item{\code{paddle_speed}}{Paddle-wheel swimming speed, in m/s, where the logger recorded a speed
 directly rather than a rotation rate.}
@@ -181,6 +183,23 @@ directly rather than a rotation rate.}
 
 Format-specific column names and units are converted to this representation, and the original
 sampling rate is preserved. Unrecognised or explicitly excluded channels are not imported.
+\subsection{CEiiA dissolved oxygen}{
+
+The \code{"cats"} reader recognises CEiiA oxygen exports. The LITE clock uses \verb{YY/M/D HH:MM:SS:mmm}
+with years interpreted as 2000 to 2099. \code{timezone} specifies the source clock. The reader recovers
+recognised short rows and corrects isolated missing second carries when the neighbouring samples
+confirm the correction. Per-file counts are recorded in the import history.
+
+Oxygen is sampled independently of the IMU. Empty rows stay \code{NA}. Negative placeholder values
+and readings with recognised LITE error flags are masked in the analysis channels. Other nonzero
+statuses are flagged for review. Saturation values above 100 percent are retained.
+\code{getTagMetadata(x)$ancillary$oxygen_qc$data} keeps the source clock strings, sample timestamps,
+exported values, status and available diagnostic fields. \code{source_row} gives the CSV line number,
+including the header. \code{retained_at_import} records whether the observation's row survived CSV
+assembly. \code{quality} describes its validity independently of that decision. The paired \verb{_resume.csv}
+supplies logging provenance when available.
+}
+
 \subsection{TechnoSmart archival CSV}{
 
 The header is the first line. \code{Date} and \code{Time} contain day/month/year and hours, minutes, seconds
@@ -289,10 +308,10 @@ to import and three columns:
 \item{\code{colname}}{The column name in the source file.}
 \item{\code{sensor}}{The \pkg{nautilus} channel it supplies: one of \code{"datetime"}, \code{"date"}, \code{"time"},
 \code{"ax"}, \code{"ay"}, \code{"az"}, \code{"gx"}, \code{"gy"}, \code{"gz"}, \code{"mx"}, \code{"my"}, \code{"mz"}, \code{"depth"}, \code{"temp"},
-\code{"paddle_freq"} or \code{"paddle_speed"}.}
+\code{"oxygen"}, \code{"oxygen_sat"}, \code{"paddle_freq"} or \code{"paddle_speed"}.}
 \item{\code{units}}{The units the source column is in: one of \code{"UTC"}, \code{"m/s2"}, \code{"g"}, \code{"mrad/s"},
 \code{"rad/s"}, \code{"deg/s"}, \code{"uT"}, \code{"C"}, \code{"m"}, \code{"Hz"}, \code{"m/s"}, or \code{""} for a dimensionless
-channel.}
+channel. Use \code{"umol/L"} or \code{"mg/L"} for \code{oxygen}, and \code{"\% air sat."} for \code{oxygen_sat}.}
 }
 
 A user-supplied mapping takes precedence over the built-in ones, so an export the readers do not
@@ -308,6 +327,7 @@ normally.
 \code{required.sensors} imposes stricter requirements at import. Naming the channels an analysis cannot
 proceed without, for example \code{c("depth", "temp")}, causes deployments lacking either to be rejected
 at import rather than partway through the pipeline.
+A required oxygen channel must contain at least one usable value after import QC.
 }
 
 \subsection{Temperature channels}{

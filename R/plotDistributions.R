@@ -22,6 +22,7 @@
 #' @param metrics Character vector of metric columns to plot (one panel each), in order. `NULL` (default)
 #'   auto-selects the kinematic / effort metrics present in the first deployment
 #'   (whichever `tbf_hz_*` backends ran, `paddle_speed`, `speed`, `vedba`, `odba`, `vertical_velocity`).
+#'   Request `"oxygen"` or `"oxygen_sat"` to plot distributions of the available oxygen measurements.
 #' @param labels Named character vector mapping a metric to its axis label. Any metric not named here
 #'   falls back to a built-in label (e.g. `"Tail-beat frequency (Hz)"`) or the column name.
 #' @param view Plot layout. `"stacked"` (default) draws cohort density strips above the deployment

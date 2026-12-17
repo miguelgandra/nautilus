@@ -15,6 +15,7 @@ Supported gyroscope units: "rad/s", "deg/s", "mrad/s"
 Supported temperature units: "C" (Celsius), "F" (Fahrenheit), "K" (Kelvin)
 Supported depth/pressure units: "m" (meters), "dbar" (decibar), "bar")
 Supported magnetic units: "uT" (microtesla), "nT" (nanotesla), "mG" (milligauss)
+Supported oxygen concentration units: "umol/L", "mg/L". Air saturation uses "\% air sat.".
 Supported speed units: "m/s", "km/h", "knot", "mph"
 Other supported units: "" (unitless)}
 

@@ -5,6 +5,10 @@
 * `importTagData()` reads TechnoSmart archival CSV exports with `format = "technosmart"`
   or `format = "auto"`. It keeps each sensor's recorded cadence and retains logger events
   in the import processing record.
+* `importTagData()` reads dissolved oxygen concentration (`oxygen`, µmol/L) and air saturation
+  (`oxygen_sat`, %) from CEiiA LITE exports. Measurements remain sparse through regularization,
+  QC and processing. The original readings and optode QC flags stay in tag metadata. Both channels
+  are available for deployment and dive summaries, depth profiles, distributions and time budgets.
 
 ## Video rendering
 

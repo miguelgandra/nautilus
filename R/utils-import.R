@@ -98,6 +98,7 @@ NULL
 #'   Supported temperature units: "C" (Celsius), "F" (Fahrenheit), "K" (Kelvin)
 #'   Supported depth/pressure units: "m" (meters), "dbar" (decibar), "bar")
 #'   Supported magnetic units: "uT" (microtesla), "nT" (nanotesla), "mG" (milligauss)
+#'   Supported oxygen concentration units: "umol/L", "mg/L". Air saturation uses "% air sat.".
 #'   Supported speed units: "m/s", "km/h", "knot", "mph"
 #'   Other supported units: "" (unitless)
 #' @param to.unit Character string specifying the target unit of measurement.
@@ -142,7 +143,8 @@ NULL
       "C" = "C",         "F"    = "C",      "K"    = "C",
       "m" = "m",         "dbar" = "m",      "bar"  = "m",
       "uT" = "uT",       "nT"   = "uT",     "mG"   = "uT",
-      "m/s" = "m/s",     "km/h" = "m/s",    "knot" = "m/s", "mph" = "m/s")
+      "m/s" = "m/s",     "km/h" = "m/s",    "knot" = "m/s", "mph" = "m/s",
+      "umol/L" = "umol/L", "mg/L" = "umol/L", "% air sat." = "% air sat.")
     mapped  <- unname(standard_unit[from.unit])
     to.unit <- ifelse(is.na(mapped), from.unit, mapped)
   } else {
@@ -267,6 +269,10 @@ NULL
   } else if (from.unit == "m/s" && to.unit == "mph") {
     if (verbose) cat(paste0("Converting speed from m/s to mph.\n"))
     return(value / 0.44704)
+  } else if (from.unit == "mg/L" && to.unit == "umol/L") {
+    return(value * (1000 / 31.998))
+  } else if (from.unit == "umol/L" && to.unit == "mg/L") {
+    return(value * (31.998 / 1000))
 
     # --- Fallback for unsupported conversions ---
   } else {
@@ -406,7 +412,12 @@ NULL
     c("Mz (\u00b5T)", "mz", "uT"),
     c("Temperature (\u00b0C)", "temp", "C"),
     c("Depth (m)", "depth", "m"),
+    c("Oxygen (umol/L)", "oxygen", "umol/L"),
+    c("Oxygen (\u00b5mol/L)", "oxygen", "umol/L"),
+    c("Oxygen (mg/L)", "oxygen", "mg/L"),
+    c("Oxygen (% air sat.)", "oxygen_sat", "% air sat."),
     c("Ticks/s", "paddle_freq", "Hz"),
+    c("Velocity (ticks/s)", "paddle_freq", "Hz"),
     c("Velocity (m/s)", "paddle_speed", "m/s")
   )
 }
@@ -448,12 +459,16 @@ NULL
 #' @keywords internal
 #' @noRd
 .probeSensorCSV <- function(f, active_mapping, active_mapping_norm, blacklist_norm = character(0)) {
-  header <- tryCatch(names(data.table::fread(f, nrows = 0)), error = function(e) NULL)
+  # The LITE header is fixed. Inferring it from a sample of ragged optode rows can hide a valid export.
+  first <- tryCatch(readLines(f, n = 1L, warn = FALSE), error = function(e) character(0))
+  lite_header <- unlist(strsplit(sub("^\ufeff", "", first), ",", fixed = TRUE), use.names = FALSE)
+  header <- if (.isCEiiALiteOxygen(lite_header)) lite_header else
+    tryCatch(names(data.table::fread(f, nrows = 0)), error = function(e) NULL)
   if (is.null(header) || !length(header)) return(NULL)
   fm <- .buildFileMapping(header, active_mapping, active_mapping_norm, blacklist_norm)
   if (is.null(fm)) return(NULL)
   sensors <- sort(unique(fm$sensor_name_out))
-  list(file = f, mapping = fm,
+  list(file = f, header = header, mapping = fm,
        schema = paste(sensors, collapse = "+"),
        sensors = sensors,
        channels = setdiff(sensors, c("date", "time", "datetime")),
@@ -729,6 +744,13 @@ read_cats <- function(folder,
   # never contributes to the conversion notes.
   excluded_channels <- intersect(exclude.channels, names(sensor_data))
   if (length(excluded_channels)) sensor_data[, (excluded_channels) := NULL]
+  required_oxygen <- intersect(required.sensors, .oxygenChannels())
+  absent_oxygen <- required_oxygen[!vapply(required_oxygen, function(ch) {
+    any(is.finite(sensor_data[[ch]]))
+  }, logical(1))]
+  if (length(absent_oxygen)) {
+    return(list(data = NULL, reason = paste("missing usable required channels:", paste(absent_oxygen, collapse = ", "))))
+  }
 
   # ---- temperature reliability (returned, never collected here) ------------------------------------
   temp_status <- attr(file_mapping, "temp_status") %||% "none"
@@ -788,7 +810,8 @@ read_cats <- function(folder,
        device_utc_offset = clock$device_utc_offset,
        suggested_video_shift_h = clock$suggested_video_shift_h,
        recording_utc_offset = clock$recording_utc_offset,
-       unit_notes = unit_notes, clock = assembly$clock)
+       unit_notes = unit_notes, clock = assembly$clock, export = assembly$export,
+       ancillary = if (!is.null(assembly$oxygen)) list(oxygen_qc = assembly$oxygen))
 }
 
 # Little Leonardo sensor files
@@ -1385,7 +1408,7 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   files <- list.files(dir, full.names = TRUE, pattern = "(?i)\\.csv$")
   if (!length(files)) return(files)
   # drop Wildlife Computers location files and empty files
-  files <- files[!grepl("Locations\\.csv$", basename(files), ignore.case = TRUE)]
+  files <- files[!grepl("(Locations|_resume)\\.csv$", basename(files), ignore.case = TRUE)]
   info <- file.info(files)
   files[!is.na(info$size) & info$size > 0]
 }
@@ -1457,10 +1480,11 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
 #' @keywords internal
 #' @noRd
 
-.addDatetime <- function(d, file_mapping, timezone, ambiguous = "error") {
+.addDatetime <- function(d, file_mapping, timezone, ambiguous = "error", ceiia = FALSE) {
   sensors <- file_mapping$sensor_name_out
   if ("datetime" %in% sensors) {
-    parsed <- .parseTagClock(d$datetime, timezone, ambiguous)
+    text <- if (ceiia) .normalizeCEiiAClock(d$datetime) else d$datetime
+    parsed <- .parseTagClock(text, timezone, ambiguous)
     d[, datetime := parsed$datetime]
   } else if (all(c("date", "time") %in% sensors)) {
     parsed <- .parseTagClock(paste(d$date, d$time), timezone, ambiguous)
@@ -1539,30 +1563,63 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   assembled <- list()
   clock_sources <- list()
   decisions <- list()
+  oxygen_samples <- list()
+  oxygen_offset <- 0L
+  ceiia_files <- list()
 
   for (p in group) {
     fm <- p$mapping
     sel <- fm$colname_in_csv
+    carries_oxygen <- any(p$sensors %in% .oxygenChannels())
+    lite <- .isCEiiALiteOxygen(p$header)
+    ceiia <- lite || ("Date" %in% p$header &&
+                       (carries_oxygen || any(.normalizeHeader(c("Ax (g)", "Depth (m)")) %in% .normalizeHeader(p$header))))
+    diagnostics <- if (carries_oxygen) .oxygenDiagnostics(p$header) else character(0)
+    diagnostics <- diagnostics[!diagnostics %in% sel]
+    sel <- c(sel, unname(diagnostics))
     cc <- stats::setNames(rep("numeric", length(sel)), sel)
     for (s in c("date", "time", "datetime")) {
       cn <- fm$colname_in_csv[fm$sensor_name_out == s]
       if (length(cn)) cc[cn] <- "character"
     }
-    d <- tryCatch(
-      suppressWarnings(data.table::fread(p$file, select = sel, colClasses = cc,
-                                         na.strings = c("NA", "", "NULL", "NaN", "-"), showProgress = FALSE)),
-      error = function(e) NULL)
+    reading <- tryCatch(.readMappedSensorCSV(p$file, sel, cc, lite, carries_oxygen), error = function(e) e)
+    if (inherits(reading, "error") && (lite || carries_oxygen)) {
+      return(list(data = NULL, reason = paste0("could not read ", basename(p$file), ": ",
+                                               conditionMessage(reading)), decisions = decisions))
+    }
+    d <- if (inherits(reading, "error")) NULL else reading$data
     if (is.null(d) || nrow(d) == 0) {
       decisions[[length(decisions) + 1]] <- list(file = p$file, total = 0L, kept = 0L, note = "empty/unreadable")
       next
     }
     data.table::setnames(d, old = fm$colname_in_csv, new = fm$sensor_name_out, skip_absent = TRUE)
-    d <- tryCatch(.addDatetime(d, fm, timezone, ambiguous), error = function(e) e)
+    raw_clock <- if (carries_oxygen) d$datetime %||% paste(d$date, d$time) else NULL
+    d <- tryCatch(.addDatetime(d, fm, timezone, ambiguous, ceiia = ceiia), error = function(e) e)
     if (inherits(d, "error"))
       return(list(data = NULL, reason = paste0("invalid timestamps in ", basename(p$file), ": ",
                                               conditionMessage(d)), decisions = decisions))
     clock <- attr(d, "nautilus.clock", exact = TRUE)
     data.table::setattr(d, "nautilus.clock", NULL)
+    if (lite) {
+      carries <- .repairCEiiACarries(d$datetime)
+      data.table::set(d, j = "datetime", value = carries$datetime)
+      ceiia_files[[length(ceiia_files) + 1L]] <- list(file = basename(p$file),
+        recovered_csv_rows = reading$repaired, timestamp_carries = length(carries$repaired),
+        other_backward_steps = carries$other)
+    }
+    if (carries_oxygen) {
+      ox <- tryCatch(.collectOxygenSamples(d, fm, diagnostics, raw_clock, p$file, lite), error = function(e) e)
+      if (inherits(ox, "error"))
+        return(list(data = NULL, reason = paste0("invalid oxygen in ", basename(p$file), ": ",
+                                                 conditionMessage(ox)), decisions = decisions))
+      if (!is.null(ox)) {
+        d[, oxygen_sample_index := NA_integer_]
+        data.table::set(d, i = ox$rows, j = "oxygen_sample_index", value = oxygen_offset + seq_along(ox$rows))
+        oxygen_offset <- oxygen_offset + length(ox$rows)
+        oxygen_samples[[length(oxygen_samples) + 1L]] <- ox$data
+      }
+      if (length(diagnostics)) data.table::set(d, j = unname(diagnostics), value = NULL)
+    }
     if (nrow(d) == 0) {
       decisions[[length(decisions) + 1]] <- list(file = p$file, total = 0L, kept = 0L, note = "no valid timestamps")
       next
@@ -1597,7 +1654,32 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   data.table::setorder(out, datetime)
   dup <- duplicated(out$datetime)
   n_dup <- sum(dup)
-  if (n_dup > 0) out <- out[!dup]
+  if (n_dup > 0) {
+    ox_cols <- intersect(.oxygenChannels(), names(out))
+    if (length(ox_cols)) {
+      # For a timestamp shared with an IMU-only row, keep the row with the most valid optode data.
+      score <- Reduce(`+`, lapply(ox_cols, function(ch) as.integer(is.finite(out[[ch]]))))
+      out[, oxygen_merge_score := score]
+      data.table::setorder(out, datetime, -oxygen_merge_score)
+      out[, oxygen_merge_score := NULL]
+      dup <- duplicated(out$datetime)
+    }
+    out <- out[!dup]
+  }
+  oxygen <- NULL
+  export <- NULL
+  if (length(oxygen_samples)) {
+    samples <- data.table::rbindlist(oxygen_samples, use.names = TRUE, fill = TRUE)
+    retained <- rep(FALSE, nrow(samples))
+    retained[stats::na.omit(out$oxygen_sample_index)] <- TRUE
+    samples[, retained_at_import := retained]
+    data.table::setorder(samples, datetime)
+    oxygen <- list(source = "logger optode", data = samples)
+    if ("oxygen_sample_index" %in% names(out)) out[, oxygen_sample_index := NULL]
+    export <- list(oxygen_observations = nrow(samples), oxygen_invalid = sum(samples$quality == "invalid"),
+                   oxygen_flagged = sum(samples$quality == "flagged"), oxygen_overlap = sum(!retained))
+  }
+  if (length(ceiia_files)) export$ceiia_files <- ceiia_files
 
   source_zones <- unique(vapply(clock_sources, function(x) x$source_timezone, character(1)))
   clock <- list(mode = "raw_clock", source_timezone = source_zones,
@@ -1607,7 +1689,7 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
                 sources = clock_sources)
   list(data = out, mapping = primary$mapping, primary_file = primary$file, clock = clock,
        decisions = decisions, n_files = length(group), n_excluded = length(others),
-       duplicates_removed = n_dup)
+       duplicates_removed = n_dup, oxygen = oxygen, export = export)
 }
 
 #' Report per-file assembly decisions (level-2 detail).
@@ -1617,6 +1699,11 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
 .reportAssembly <- function(assembly, lvl = 1L) {
   if (lvl < 2L || is.null(assembly)) return(invisible(NULL))
   fmt <- function(n) if (is.na(n)) "-" else formatC(n, format = "d", big.mark = ",")
+  for (f in assembly$export$ceiia_files) {
+    if (f$recovered_csv_rows || f$timestamp_carries || f$other_backward_steps)
+      .log_detail(lvl, sprintf("%s: %d recovered short rows, %d second carries repaired, %d other backward steps",
+                                f$file, f$recovered_csv_rows, f$timestamp_carries, f$other_backward_steps))
+  }
   if (length(assembly$decisions) > 1 || assembly$n_excluded > 0) {
     head <- sprintf("assembled %d CSV file(s)", assembly$n_files)
     if (assembly$n_excluded > 0) head <- paste0(head, sprintf(" (%d skipped: other schema)", assembly$n_excluded))
@@ -1794,7 +1881,7 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
 #' Read the sidecar paired with a sensor CSV
 #'
 #' Looks for a sibling `<basename>.txt` (CATS mini-diary metadata) and, failing
-#' that, a `<basename>_resume.json` (CATS camera metadata). Returns NULL when no
+#' that, a `<basename>_resume.json` (CATS camera metadata) or a CEiiA `_resume.csv`. Returns NULL when no
 #' valid sidecar is found.
 #' @keywords internal
 #' @noRd
@@ -1803,11 +1890,13 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   base <- sub("\\.csv$", "", csv_path, ignore.case = TRUE)
   txt  <- paste0(base, ".txt")
   json <- paste0(base, "_resume.json")
+  csv  <- paste0(base, "_resume.csv")
   if (file.exists(txt)) {
     cal <- .parseCATSDiaryTxt(txt)
     if (!is.null(cal)) return(cal)
   }
   if (file.exists(json)) return(.parseCATSResumeJson(json))
+  if (file.exists(csv)) return(.readCEiiAResume(csv))
   NULL
 }
 

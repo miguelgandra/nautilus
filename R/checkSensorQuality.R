@@ -29,6 +29,8 @@
 #' @param interpolate Logical; whether isolated spikes are linearly interpolated from adjacent samples
 #'   (default \code{TRUE}) rather than left as \code{NA}. Sustained anomalies are never interpolated.
 #'   This also determines the proposed treatment described in a report-only run.
+#'   `oxygen` and `oxygen_sat` are screened at their observed cadence. Applied oxygen repairs mask
+#'   affected measurements. The original measurements and logger QC flags remain in tag metadata.
 #' @param id.col,datetime.col Names of the deployment-identifier and timestamp columns (defaults
 #'   \code{"ID"} and \code{"datetime"}). Timestamps must be \code{POSIXct}, with a usable, approximately
 #'   regular sampling interval.
@@ -256,9 +258,11 @@ checkSensorQuality <- function(data,
     tag_issues <- .emptyQualityIssues(); panels <- list()
     for (ch in channels) {
       if (!(ch %in% names(x))) { if (lvl >= 2L) .log_detail(lvl, sprintf("%s: absent (skipped)", ch)); next }
-      res <- .detectChannelAnomalies(x, ch, datetime.col, sensors[[ch]], interpolate)
+      fill <- interpolate && !ch %in% .oxygenChannels()
+      res <- if (ch %in% .oxygenChannels()) .detectOxygenAnomalies(x, ch, datetime.col, sensors[[ch]]) else
+        .detectChannelAnomalies(x, ch, datetime.col, sensors[[ch]], fill)
       if (res$anomalies) {
-        tag_issues <- rbind(tag_issues, .qualityIssue(id, ch, res, interpolate))
+        tag_issues <- rbind(tag_issues, .qualityIssue(id, ch, res, fill))
         if (make_plots) panels[[length(panels) + 1L]] <- .qualityChannelPanel(x, ch, datetime.col, res)
         if (apply) {
           x[, (ch) := res$repaired]

@@ -927,7 +927,7 @@
 #' @keywords internal
 #' @noRd
 .defaultColorLabel <- function(color.by) {
-  known <- c(temp = "Temperature (\u00b0C)", depth = "Depth (m)", speed = "Speed (m/s)")
+  known <- c(temp = "Temperature (\u00b0C)", depth = "Depth (m)", speed = "Speed (m/s)", .oxygenLabels())
   if (color.by %in% names(known)) unname(known[color.by]) else color.by
 }
 
@@ -1044,8 +1044,13 @@
 
   # geometry: a coloured LINE traces the dive (default), coloured POINTS show the raw samples, or BOTH.
   # The line is drawn as gap-broken segments so it never connects across a recording gap (see .drawColorLine).
-  if (geom %in% c("line", "both")) .drawColorLine(time, depth, point_col, lwd = lwd)
-  if (geom %in% c("points", "both")) graphics::points(x = time, y = depth, pch = 16, col = point_col, cex = point.size)
+  oxygen_color <- has_color && color.by %in% .oxygenChannels()
+  if (geom %in% c("line", "both")) {
+    line_col <- if (oxygen_color) rep(grDevices::adjustcolor(theme$ink, alpha.f = 0.35), length(depth)) else point_col
+    .drawColorLine(time, depth, line_col, lwd = lwd)
+  }
+  if (geom %in% c("points", "both") || oxygen_color)
+    graphics::points(x = time, y = depth, pch = 16, col = point_col, cex = point.size)
 
   # axes: date or clock time depending on the record length, labelled in the DATA's zone (see .axisTime)
   .axisTime(dep$time.range %||% time, n = 5, cex.axis = cex * 0.95, col = theme$axis, col.axis = theme$axis)
@@ -1215,7 +1220,7 @@
   known <- c(tbf_hz = "Tail-beat frequency (Hz)", tbf_amplitude = "Tail-beat amplitude",
              paddle_speed = "Paddle speed (m/s)", speed = "Speed (m/s)", vedba = "VeDBA (g)",
              odba = "ODBA (g)", vertical_velocity = "Vertical velocity (m/s)",
-             depth = "Depth (m)", temp = "Temperature (\u00b0C)")
+             depth = "Depth (m)", temp = "Temperature (\u00b0C)", .oxygenLabels())
   lab <- if (!is.null(labels) && metric %in% names(labels)) unname(labels[[metric]])
          else if (metric %in% names(known)) unname(known[metric])
          else metric
@@ -2275,11 +2280,15 @@
 
 #' @keywords internal
 #' @noRd
-.tadLabel <- function(v) switch(v, depth = "Depth bin (m)", temp = "Temperature bin (\u00b0C)", sprintf("%s bin", v))
+.tadLabel <- function(v) switch(v, depth = "Depth bin (m)", temp = "Temperature bin (\u00b0C)",
+                               oxygen = "Dissolved oxygen bin (\u00b5mol/L)",
+                               oxygen_sat = "Oxygen saturation bin (% air sat.)", sprintf("%s bin", v))
 
 #' @keywords internal
 #' @noRd
-.tadTitle <- function(v) switch(v, depth = "time-at-depth", temp = "time-at-temperature", sprintf("time-at-%s", v))
+.tadTitle <- function(v) switch(v, depth = "time-at-depth", temp = "time-at-temperature",
+                               oxygen = "time-at-dissolved-oxygen", oxygen_sat = "time-at-oxygen-saturation",
+                               sprintf("time-at-%s", v))
 
 #' Seconds-since-epoch for a deployment's time column, or abort naming the column.
 #'
@@ -2312,12 +2321,14 @@
 #' Spelled-out variable name for prose (console summary): "temp" is a column name, not a word.
 #' @keywords internal
 #' @noRd
-.tadVarName <- function(v) switch(v, depth = "depth", temp = "temperature", v)
+.tadVarName <- function(v) switch(v, depth = "depth", temp = "temperature", oxygen = "dissolved oxygen",
+                                 oxygen_sat = "oxygen saturation", v)
 
 #' Measurement unit suffix for a variable, "" when unknown.
 #' @keywords internal
 #' @noRd
-.tadUnit <- function(v) switch(v, depth = " m", temp = " \u00b0C", "")
+.tadUnit <- function(v) switch(v, depth = " m", temp = " \u00b0C", oxygen = " \u00b5mol/L",
+                              oxygen_sat = " % air sat.", "")
 
 #' Whether a variable's axis runs downwards.
 #'

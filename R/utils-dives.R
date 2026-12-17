@@ -1012,13 +1012,14 @@
   }
   for (v in variables) {
     circ <- v %in% circular.variables
+    stats_for_channel <- if (v %in% .oxygenChannels() && !circ) c("n", statistics) else statistics
     nms <- if (circ) c(paste0(v, "_mean_angle"), paste0(v, "_mrl"))
-           else paste0(v, "_", statistics)
+           else paste0(v, "_", stats_for_channel)
     # t() so the statistic varies fastest, matching the order .diveMetricsOne() assigns columns in.
     # Without it the empty table and a populated one hold the same NAMES in a different ORDER, and the
     # fixed-schema promise (rbind across a mixed cohort always works) quietly stops being true.
     if (by.phase) nms <- c(nms, as.vector(t(outer(paste0(v, c("_descent", "_bottom", "_ascent")),
-                                                  if (circ) c("_mean_angle") else paste0("_", statistics),
+                                                  if (circ) c("_mean_angle") else paste0("_", stats_for_channel),
                                                   paste0))))
     for (nm in nms) base[[nm]] <- numeric(0)
   }
@@ -1245,6 +1246,8 @@
 
     for (v in variables) {
       circ <- v %in% circular.variables
+      oxygen <- v %in% .oxygenChannels() && !circ
+      stats_for_channel <- if (oxygen) c("n", statistics) else statistics
       if (!v %in% names(x)) {
         # An absent channel yields a full block of NA, silently: that is the deliberate contract here,
         # because a mixed cohort legitimately lacks channels in some deployments. The one exception is a
@@ -1252,10 +1255,10 @@
         # produced them - so a script written against the old name would otherwise get a plausible-looking
         # table of nothing. That case, and only that case, is worth a word.
         .warnRenamedTailBeatVar(v, names(x))
-        nms <- if (circ) c(paste0(v, "_mean_angle"), paste0(v, "_mrl")) else paste0(v, "_", statistics)
+        nms <- if (circ) c(paste0(v, "_mean_angle"), paste0(v, "_mrl")) else paste0(v, "_", stats_for_channel)
         for (nm in nms) row[[nm]] <- NA_real_
         if (by.phase) for (q in c("descent", "bottom", "ascent"))
-          for (st in (if (circ) "mean_angle" else statistics)) row[[paste0(v, "_", q, "_", st)]] <- NA_real_
+          for (st in (if (circ) "mean_angle" else stats_for_channel)) row[[paste0(v, "_", q, "_", st)]] <- NA_real_
         next
       }
       vv <- .asNumericSafe(x[[v]])[idx]
@@ -1263,14 +1266,18 @@
         cs <- .diveCircular(vv)
         row[[paste0(v, "_mean_angle")]] <- cs[["mean_angle"]]; row[[paste0(v, "_mrl")]] <- cs[["mrl"]]
       } else {
-        if ("mean" %in% statistics) row[[paste0(v, "_mean")]] <- mean(vv, na.rm = TRUE)
+        if (oxygen) row[[paste0(v, "_n")]] <- as.numeric(sum(is.finite(vv)))
+        if ("mean" %in% statistics) row[[paste0(v, "_mean")]] <-
+          if (oxygen && !any(is.finite(vv))) NA_real_ else mean(vv, na.rm = TRUE)
         if ("sd"   %in% statistics) row[[paste0(v, "_sd")]]   <- stats::sd(vv, na.rm = TRUE)
       }
       if (by.phase) for (q in c("descent", "bottom", "ascent")) {
         w <- pp == q
         if (circ) row[[paste0(v, "_", q, "_mean_angle")]] <- .diveCircular(vv[w])[["mean_angle"]]
         else {
-          if ("mean" %in% statistics) row[[paste0(v, "_", q, "_mean")]] <- mean(vv[w], na.rm = TRUE)
+          if (oxygen) row[[paste0(v, "_", q, "_n")]] <- as.numeric(sum(is.finite(vv[w])))
+          if ("mean" %in% statistics) row[[paste0(v, "_", q, "_mean")]] <-
+            if (oxygen && !any(is.finite(vv[w]))) NA_real_ else mean(vv[w], na.rm = TRUE)
           if ("sd"   %in% statistics) row[[paste0(v, "_", q, "_sd")]]   <- stats::sd(vv[w], na.rm = TRUE)
         }
       }

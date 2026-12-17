@@ -32,6 +32,27 @@
   if (!is.finite(s) || s < 1) 1 else s
 }
 
+#' Snap observed oxygen values independently of IMU rows that share a grid slot
+#' @keywords internal
+#' @noRd
+.placeOxygenOnGrid <- function(grid, original, datetime.col, interval) {
+  start <- as.numeric(grid[[datetime.col]][1L])
+  counts <- list()
+  for (channel in intersect(.oxygenChannels(), names(original))) {
+    values <- original[[channel]]
+    obs <- which(is.finite(values))
+    elapsed <- as.numeric(original[[datetime.col]][obs]) - start
+    index <- pmin(nrow(grid), pmax(1L, as.integer(round(elapsed / interval) + 1)))
+    nearest <- order(abs(elapsed - (index - 1L) * interval))
+    keep <- nearest[!duplicated(index[nearest])]
+    snapped <- rep(NA_real_, nrow(grid))
+    snapped[index[keep]] <- values[obs[keep]]
+    data.table::set(grid, j = channel, value = snapped)
+    counts[[channel]] <- c(observed = length(obs), retained = length(keep), collisions = length(obs) - length(keep))
+  }
+  counts
+}
+
 .regularizationThresholds <- function(user = NULL) {
   d <- list(gap_pct_review = 1, gap_pct_critical = 5,
             interp_pct_review = 5, interp_pct_critical = 20,

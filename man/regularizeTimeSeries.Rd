@@ -142,6 +142,10 @@ Some tags log a channel more slowly than the inertial sensors, typically depth o
 channels are recognised and left at their own cadence rather than being densified onto every grid
 point, which would turn a once-per-second measurement into a spuriously high-resolution one and make
 its empty rows look like missing data in the coverage statistics.
+\code{oxygen} and \code{oxygen_sat} are assigned to the nearest grid points independently of IMU rows.
+When two oxygen observations share a grid point, the nearest is retained and the collision is
+counted in \code{processingHistory()}. Original logger times and flags remain in the oxygen QC stream.
+Empty oxygen grid points stay missing, including records with very few oxygen observations.
 }
 
 \subsection{Records already on a regular grid}{

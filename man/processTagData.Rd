@@ -39,7 +39,9 @@ its orientation metrics may otherwise be wrong without appearing so.}
 \item{downsample.to}{Sampling frequency in Hz to which the processed data are downsampled (default
 \code{1}); \code{NULL} retains the original frequency. Movement metrics are calculated at the original
 sampling frequency before downsampling, so accuracy is unaffected, but short transient events are
-attenuated by the binning and may not be recoverable from the downsampled data.}
+attenuated by the binning and may not be recoverable from the downsampled data.
+Oxygen channels stay sparse. Bins with multiple finite oxygen observations take their mean,
+and empty bins stay \code{NA}. The source readings, timestamps and QC flags remain in tag metadata.}
 
 \item{orientation.algorithm}{Method used to estimate body orientation. \code{"tilt_compass"} (default)
 estimates orientation from the accelerometer and magnetometer; \code{"madgwick"} uses accelerometer,

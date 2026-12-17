@@ -39,7 +39,7 @@ unstable magnetometer field magnitude), \code{"mag.break"} (a persistent mid-dep
 magnetometer field, i.e. the magnetic environment changed and one calibration no longer covers the
 record), \code{"gyro.bias"} (a persistent gyroscope offset), \code{"paddle.contamination"} (a narrow-band
 magnetometer peak suggesting an undocumented paddle wheel) and \code{"dropout"} (a channel missing for
-most of the deployment).}
+most of the deployment), and \code{"oxygen.status"} (imported optode flags).}
 
 \item{control}{An \code{\link[=integrityControl]{integrityControl()}} object (or a named list of its fields) bundling the
 per-check detection thresholds. Defaults to \code{integrityControl()} (values calibrated on real
@@ -246,6 +246,11 @@ peak / median band power.)
 
 \strong{dropout} (info). A channel missing (NA) for more than \code{dropout.info} of the deployment, so
 effectively absent. (metric: the missing fraction.)
+For oxygen, the fraction uses the channel's estimated measurement cadence.
+
+\strong{oxygen.status} (info). Summarises flagged and invalid optode observations from the imported
+QC stream within the input time window. This advisory check reports the logger flags without
+removing channels, even when \code{apply = TRUE}.
 }
 
 \subsection{The diagnostic report}{

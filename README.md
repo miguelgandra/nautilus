@@ -105,6 +105,12 @@ information.
 Use `format = "auto"` to detect stock exports by deployment. A mapped `tag_format` metadata
 value selects the reader for that deployment.
 
+CEiiA LITE optode exports supply dissolved oxygen as `oxygen` (µmol/L) and `oxygen_sat`
+(% air saturation). For the JAM archive layout use `sensor.subdirectory = "data"`. Oxygen stays
+sparse through regularization and processing, with empty time bins left as `NA`. Access source
+readings, timestamps and logger QC flags in `getTagMetadata(tag)$ancillary$oxygen_qc$data`.
+Both channels can be used in dive metrics, deployment summaries and environmental plots.
+
 By default, the metadata table is treated as the expected study roster. Deployments
 without a matching folder are reported and recorded in the shared exclusions log; use
 `missing.deployments = "ignore"` for an intentional partial import. Exclusion-log updates

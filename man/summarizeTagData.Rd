@@ -129,6 +129,8 @@ deployment that was never recovered, \code{deploy_datetime} is the only date the
 Builds a deployment-level summary table from processed archival tag data, with one row per
 deployment: how long the tag recorded and at what rate, and the headline figures for depth,
 temperature, activity, swimming and diving.
+When oxygen channels are present, the table also includes their finite observation counts,
+means, minima and maxima.
 
 Descriptive fields are taken from each tag's own metadata and need not be supplied again. External
 per-animal covariates the tag never recorded, such as sex or size, are attached through

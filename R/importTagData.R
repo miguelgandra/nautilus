@@ -117,6 +117,8 @@
 #'   \item{`mx`, `my`, `mz`}{Tri-axial magnetic field, in microtesla, where a magnetometer is present.}
 #'   \item{`depth`}{Depth, in metres.}
 #'   \item{`temp`}{Water temperature, in degrees Celsius, where a suitable channel is available.}
+#'   \item{`oxygen`, `oxygen_sat`}{Dissolved oxygen concentration in micromoles per litre and oxygen
+#'     saturation as percent air saturation, respectively.}
 #'   \item{`paddle_freq`}{Paddle-wheel rotation frequency, in Hz, where the tag recorded one.}
 #'   \item{`paddle_speed`}{Paddle-wheel swimming speed, in m/s, where the logger recorded a speed
 #'     directly rather than a rotation rate.}
@@ -124,6 +126,22 @@
 #'
 #' Format-specific column names and units are converted to this representation, and the original
 #' sampling rate is preserved. Unrecognised or explicitly excluded channels are not imported.
+#'
+#' ### CEiiA dissolved oxygen
+#'
+#' The `"cats"` reader recognises CEiiA oxygen exports. The LITE clock uses `YY/M/D HH:MM:SS:mmm`
+#' with years interpreted as 2000 to 2099. `timezone` specifies the source clock. The reader recovers
+#' recognised short rows and corrects isolated missing second carries when the neighbouring samples
+#' confirm the correction. Per-file counts are recorded in the import history.
+#'
+#' Oxygen is sampled independently of the IMU. Empty rows stay `NA`. Negative placeholder values
+#' and readings with recognised LITE error flags are masked in the analysis channels. Other nonzero
+#' statuses are flagged for review. Saturation values above 100 percent are retained.
+#' `getTagMetadata(x)$ancillary$oxygen_qc$data` keeps the source clock strings, sample timestamps,
+#' exported values, status and available diagnostic fields. `source_row` gives the CSV line number,
+#' including the header. `retained_at_import` records whether the observation's row survived CSV
+#' assembly. `quality` describes its validity independently of that decision. The paired `_resume.csv`
+#' supplies logging provenance when available.
 #'
 #' ### TechnoSmart archival CSV
 #'
@@ -227,10 +245,10 @@
 #'   \item{`colname`}{The column name in the source file.}
 #'   \item{`sensor`}{The \pkg{nautilus} channel it supplies: one of `"datetime"`, `"date"`, `"time"`,
 #'     `"ax"`, `"ay"`, `"az"`, `"gx"`, `"gy"`, `"gz"`, `"mx"`, `"my"`, `"mz"`, `"depth"`, `"temp"`,
-#'     `"paddle_freq"` or `"paddle_speed"`.}
+#'     `"oxygen"`, `"oxygen_sat"`, `"paddle_freq"` or `"paddle_speed"`.}
 #'   \item{`units`}{The units the source column is in: one of `"UTC"`, `"m/s2"`, `"g"`, `"mrad/s"`,
 #'     `"rad/s"`, `"deg/s"`, `"uT"`, `"C"`, `"m"`, `"Hz"`, `"m/s"`, or `""` for a dimensionless
-#'     channel.}
+#'     channel. Use `"umol/L"` or `"mg/L"` for `oxygen`, and `"% air sat."` for `oxygen_sat`.}
 #' }
 #'
 #' A user-supplied mapping takes precedence over the built-in ones, so an export the readers do not
@@ -245,6 +263,7 @@
 #' `required.sensors` imposes stricter requirements at import. Naming the channels an analysis cannot
 #' proceed without, for example `c("depth", "temp")`, causes deployments lacking either to be rejected
 #' at import rather than partway through the pipeline.
+#' A required oxygen channel must contain at least one usable value after import QC.
 #'
 #' ## Temperature channels
 #'
@@ -507,19 +526,25 @@ importTagData <- function(data.folders,
     if (!all(required_cols_mapping %in% names(import.mapping))) {
       .abort("{.arg import.mapping} must have columns {.val {required_cols_mapping}}.")
     }
-    valid_sensors <- c("date", "time", "datetime", "ax", "ay", "az", "gx", "gy", "gz",
-                       "mx", "my", "mz", "depth", "temp", "paddle_speed", "paddle_freq")
+    valid_sensors <- c("date", "time", "datetime", .sensorChannels())
     if (any(!import.mapping$sensor %in% valid_sensors)) {
       invalid_sensors <- unique(import.mapping$sensor[!import.mapping$sensor %in% valid_sensors])
       .abort(c("Invalid sensor name(s) in {.arg import.mapping}: {.val {invalid_sensors}}.",
                "i" = "Valid names: {.val {valid_sensors}}."))
     }
-    valid_units <- c("UTC", "m/s2", "g", "mrad/s", "rad/s", "deg/s", "uT", "C", "m", "m/s", "Hz", "")
+    valid_units <- c("UTC", "m/s2", "g", "mrad/s", "rad/s", "deg/s", "uT", "C", "m", "m/s", "Hz",
+                     "umol/L", "mg/L", "% air sat.", "")
     if (any(!import.mapping$units %in% valid_units)) {
       invalid_units <- unique(import.mapping$units[!import.mapping$units %in% valid_units])
       .abort(c("Invalid unit(s) in {.arg import.mapping}: {.val {invalid_units}}.",
                "i" = "Valid units: {.val {valid_units}}."))
     }
+    oxygen_rows <- import.mapping$sensor %in% .oxygenChannels()
+    incompatible <- oxygen_rows & !(
+      (import.mapping$sensor == "oxygen" & import.mapping$units %in% c("umol/L", "mg/L")) |
+        (import.mapping$sensor == "oxygen_sat" & import.mapping$units == "% air sat."))
+    if (any(incompatible))
+      .abort("Use 'umol/L' or 'mg/L' for oxygen, and '% air sat.' for oxygen_sat in {.arg import.mapping}.")
   }
 
   # canonical ordering of all recognized sensor channels (datetime is handled separately).

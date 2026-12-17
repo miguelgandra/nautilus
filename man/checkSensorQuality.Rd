@@ -38,7 +38,9 @@ datasets.}
 
 \item{interpolate}{Logical; whether isolated spikes are linearly interpolated from adjacent samples
 (default \code{TRUE}) rather than left as \code{NA}. Sustained anomalies are never interpolated.
-This also determines the proposed treatment described in a report-only run.}
+This also determines the proposed treatment described in a report-only run.
+\code{oxygen} and \code{oxygen_sat} are screened at their observed cadence. Applied oxygen repairs mask
+affected measurements. The original measurements and logger QC flags remain in tag metadata.}
 
 \item{id.col, datetime.col}{Names of the deployment-identifier and timestamp columns (defaults
 \code{"ID"} and \code{"datetime"}). Timestamps must be \code{POSIXct}, with a usable, approximately

@@ -25,6 +25,8 @@
 #'   for example \code{c("temp", "vedba", "tbf_hz_wavelet")}. \code{NULL} (default) adds
 #'   no channel summaries. Absent channels receive the same summary columns filled with
 #'   \code{NA_real_}; see Details for naming and missing-value handling.
+#'   Requesting `oxygen` or `oxygen_sat` also returns a finite observation count (`*_n`) for each dive
+#'   and, with `by.phase = TRUE`, for each phase. Means and standard deviations use those observations.
 #' @param circular.variables Character vector identifying which requested \code{variables}
 #'   are angles in degrees. Default \code{c("heading", "roll")}. These use circular mean
 #'   angles and mean resultant lengths rather than arithmetic summaries.

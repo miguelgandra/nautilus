@@ -20,9 +20,10 @@
 #' @details
 #' ## Sensor columns
 #' One row per sample. Channels should use the canonical names `ax`, `ay`, `az`, `gx`, `gy`, `gz`,
-#' `mx`, `my`, `mz`, `depth`, `temp`, `paddle_speed` and `paddle_freq`; whichever are present are
+#' `mx`, `my`, `mz`, `depth`, `temp`, `oxygen`, `oxygen_sat`, `paddle_speed` and `paddle_freq`; whichever are present are
 #' recorded in the tag's metadata. Columns under other names can be renamed on the way in with
 #' `sensor.mapping`. At least one sensor channel is required.
+#' Supply `oxygen` in micromoles per litre and `oxygen_sat` in percent air saturation.
 #'
 #' ## Timestamps
 #' Either supply a POSIXct column naming the time of each sample, or - for loggers that record only a
@@ -208,6 +209,10 @@ buildTagData <- function(data,
   # (bind to a local: cli mis-parses `{.val {.sensorChannels()}}` -- the inner `{.` reads as a style tag)
   sensor_names <- .sensorChannels()
   present <- intersect(sensor_names, names(dt))
+  for (channel in intersect(.oxygenChannels(), present)) {
+    if (!is.numeric(dt[[channel]]))
+      .abort("Oxygen channel {.val {channel}} must be numeric and use canonical units.")
+  }
   if (!length(present)) {
     .abort(c("{.arg data} has no recognised sensor channels.",
              "i" = "Expected one or more of {.val {sensor_names}} (rename via {.arg sensor.mapping})."))

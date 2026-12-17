@@ -29,9 +29,10 @@
 #' The look is set by a shared [plotTheme()] object.
 #'
 #' @param data Processed data: `.rds` paths, a single `nautilus_tag` / data.frame, or a list of them.
-#' @param variable Character. `"depth"` (default), `"temp"`, or `c("depth","temp")` for both. A depth
-#'   axis is drawn downwards, shallowest at the top; every other variable keeps the conventional
-#'   orientation, so a temperature panel runs coldest at the bottom.
+#' @param variable Character. One or more of `"depth"` (default), `"temp"`, `"oxygen"`,
+#'   `"oxygen_sat"`, or other numeric columns. Depth is drawn shallowest at the top. Other variables
+#'   use the conventional orientation. Oxygen profiles weight finite measurements by their observation
+#'   intervals, with the same cap on long gaps.
 #' @param group.by Grouping factor for faceting: a column name (in the data or the tag metadata, e.g. mapped
 #'   at import via [metadataColumns()]), a named `id -> group` vector, or a two-column
 #'   `data.frame(id, group)`. `NULL` (default) pools all individuals into one profile.
@@ -41,7 +42,7 @@
 #'   individuals).
 #' @param bin.width,breaks,n.bins Bin definition. `breaks` gives explicit (possibly non-uniform) edges;
 #'   else `bin.width` (uniform) or `n.bins` pretty bins; else a smart per-variable default (surface-fine
-#'   for depth, uniform for temperature).
+#'   for depth, uniform for temperature and oxygen).
 #' @param gap.factor Numeric >= 1. A sample-to-next interval beyond `gap.factor` x the median interval
 #'   is treated as a gap and credited only that median interval. Default 3.
 #' @param order.by Ordering of groups / heatmap columns: `"id"`, `"input"`, or `"median"`.

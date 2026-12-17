@@ -28,7 +28,9 @@ File inputs are read sequentially.}
 \item{variables}{Optional character vector of numeric per-sample columns to summarise,
 for example \code{c("temp", "vedba", "tbf_hz_wavelet")}. \code{NULL} (default) adds
 no channel summaries. Absent channels receive the same summary columns filled with
-\code{NA_real_}; see Details for naming and missing-value handling.}
+\code{NA_real_}; see Details for naming and missing-value handling.
+Requesting \code{oxygen} or \code{oxygen_sat} also returns a finite observation count (\verb{*_n}) for each dive
+and, with \code{by.phase = TRUE}, for each phase. Means and standard deviations use those observations.}
 
 \item{circular.variables}{Character vector identifying which requested \code{variables}
 are angles in degrees. Default \code{c("heading", "roll")}. These use circular mean

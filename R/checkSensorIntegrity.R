@@ -146,6 +146,11 @@
 #'
 #' **dropout** (info). A channel missing (NA) for more than \code{dropout.info} of the deployment, so
 #' effectively absent. (metric: the missing fraction.)
+#' For oxygen, the fraction uses the channel's estimated measurement cadence.
+#'
+#' **oxygen.status** (info). Summarises flagged and invalid optode observations from the imported
+#' QC stream within the input time window. This advisory check reports the logger flags without
+#' removing channels, even when `apply = TRUE`.
 #'
 #' ## The diagnostic report
 #' When `plot` or `plot.file` is set, the function draws an overview page
@@ -170,7 +175,7 @@
 #'   magnetometer field, i.e. the magnetic environment changed and one calibration no longer covers the
 #'   record), `"gyro.bias"` (a persistent gyroscope offset), `"paddle.contamination"` (a narrow-band
 #'   magnetometer peak suggesting an undocumented paddle wheel) and `"dropout"` (a channel missing for
-#'   most of the deployment).
+#'   most of the deployment), and `"oxygen.status"` (imported optode flags).
 #' @param control An [integrityControl()] object (or a named list of its fields) bundling the
 #'   per-check detection thresholds. Defaults to `integrityControl()` (values calibrated on real
 #'   whale-shark deployments).
@@ -299,7 +304,8 @@ checkSensorIntegrity <- function(data,
 
     # metadata (paddle-wheel context + provenance), then run the requested checks
     meta <- .getMeta(x)
-    iss <- .runIntegrityChecks(x, fs, checks, control, paddle_wheel = if (!is.null(meta)) meta$tag$paddle_wheel else NA)
+    iss <- .runIntegrityChecks(x, fs, checks, control, paddle_wheel = if (!is.null(meta)) meta$tag$paddle_wheel else NA,
+                               datetime.col = datetime.col)
     if (nrow(iss)) iss$id <- id
     all_issues[[i]] <- iss
 
