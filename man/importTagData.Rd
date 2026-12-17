@@ -311,6 +311,10 @@ and wet/dry events are read and attached to the deployment metadata as ancillary
 importer selects a single WC folder and the latest verifiable usable run. It prefers solved
 FastGPS coordinates and quality metrics, pairing Locations timestamps within that run and retaining
 other fixes such as Argos. Locations can provide fixes when FastGPS solutions are unavailable.
+Raw Fastloc captures and per-satellite measurements from the selected run are stored in
+\code{meta$ancillary$fastloc$snapshots} and \verb{$measurements}. A raw-only run can supply this stream
+when no usable position run is available. The \code{snapshot_id} column links those tables to
+matched positions. \code{\link[=solveFastloc]{solveFastloc()}} can use the stored captures from a saved tag.
 All WC streams, including archived depth and wet/dry, come from the selected folder. Run-specific
 WC timestamps and comparable run numbers support ordering. File modification times are ignored.
 Competing or unresolved exports are reported and recorded in \code{meta$ancillary$wc_import}.

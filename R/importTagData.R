@@ -247,6 +247,10 @@
 #' importer selects a single WC folder and the latest verifiable usable run. It prefers solved
 #' FastGPS coordinates and quality metrics, pairing Locations timestamps within that run and retaining
 #' other fixes such as Argos. Locations can provide fixes when FastGPS solutions are unavailable.
+#' Raw Fastloc captures and per-satellite measurements from the selected run are stored in
+#' `meta$ancillary$fastloc$snapshots` and `$measurements`. A raw-only run can supply this stream
+#' when no usable position run is available. The `snapshot_id` column links those tables to
+#' matched positions. [solveFastloc()] can use the stored captures from a saved tag.
 #' All WC streams, including archived depth and wet/dry, come from the selected folder. Run-specific
 #' WC timestamps and comparable run numbers support ordering. File modification times are ignored.
 #' Competing or unresolved exports are reported and recorded in `meta$ancillary$wc_import`.
@@ -1007,10 +1011,11 @@ importTagData <- function(data.folders,
                             ptt = animal_info[["argos_ptt"]],
                             start = as.numeric(animal_info[[deploy.date.col]]), end = as.numeric(end))
     wc_anc <- list()
-    wc_model <- wc_serial <- wc_provenance <- NULL
+    wc_model <- wc_serial <- wc_provenance <- wc_fastloc <- NULL
     if (!is.null(wc)) {
       positions <- .wcPositions(wc)
       wc_anc <- read_wc(NA_character_, wc$archive, positions = positions$positions)
+      wc_fastloc <- positions$fastloc
       wc_model <- .wcModel(wc$folder, files = wc$summary)
       wc_serial <- wc$serial
       notes <- c(wc$warnings, positions$notes)
@@ -1020,6 +1025,8 @@ importTagData <- function(data.folders,
       wc_provenance <- list(folder = wc$folder, candidates = wc$candidates,
                             run = run$stem, manifest = run$manifest, used_files = positions$files,
                             archive = wc$archive, notes = notes,
+                            snapshot_file = positions$snapshot_file,
+                            snapshot_md5 = if (length(positions$snapshot_file)) unname(tools::md5sum(positions$snapshot_file)),
                             n_snapshot_rows = positions$n_snapshot_rows, n_fastloc = positions$n_fastloc,
                             skipped_files = setdiff(unique(unlist(lapply(wc$runs, function(r) r$members))),
                                                     positions$files))
@@ -1135,6 +1142,7 @@ importTagData <- function(data.folders,
     # co-deployed device identity (make / model / serial) for provenance and summaries: the serial anchors
     # it (present on every deployment), the model enriches it when the Summary.csv names one.
     if (!is.null(wc_provenance)) meta$ancillary$wc_import <- wc_provenance
+    if (!is.null(wc_fastloc)) meta$ancillary$fastloc <- wc_fastloc
     if (!is.null(wc) && !is.na(wc$folder))
       meta$ancillary$source_device <- list(make = "Wildlife Computers",
                                            model  = wc_model  %||% NA_character_,

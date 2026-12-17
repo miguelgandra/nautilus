@@ -25,7 +25,8 @@ filterLocations(
   compress = TRUE,
   verbose = "detailed",
   max.residual = NULL,
-  max.time.error.s = NULL
+  max.time.error.s = NULL,
+  max.residual.m = NULL
 )
 }
 \arguments{
@@ -103,8 +104,11 @@ to label a processing run or avoid overwriting earlier files. Default \code{NULL
 \item{max.residual}{Optional exclusive upper limit on the WC FastGPS residual. Fixes at or
 above the limit are removed. A missing residual is reported and the fix is retained by this check.}
 
-\item{max.time.error.s}{Optional upper limit on the absolute WC FastGPS time error, in seconds.
+\item{max.time.error.s}{Optional upper limit on the absolute FastGPS time error, in seconds.
 A missing time error is reported and the fix is retained by this check.}
+
+\item{max.residual.m}{Optional exclusive upper limit on the native code-range fit RMS in metres
+(\code{residual_rms_m}), for fixes from \code{\link[=solveFastloc]{solveFastloc()}}. The default is \code{NULL}.}
 }
 \value{
 With \code{return.data = TRUE}, a named list of deployment datasets, with filtered
@@ -144,8 +148,8 @@ Enabled checks are applied in this order:
 \enumerate{
 \item Satellite count: remove \code{"FastGPS"} fixes with a known count below
 \code{min.satellites}.
-\item Residual and clock error: apply \code{max.residual} and \code{max.time.error.s}
-to Fastloc fixes with the requested diagnostic available.
+\item Residual and clock error: apply \code{max.residual} to WC fixes, \code{max.residual.m}
+to native Fastloc fits, and \code{max.time.error.s} to Fastloc fixes with a clock-error estimate.
 \item Distance: remove eligible fixes farther than \code{max.distance.km} from the reference
 deployment location. If that location is unavailable, a warning is issued and the distance
 check is skipped for that deployment; other checks continue.

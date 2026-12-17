@@ -242,7 +242,7 @@
   # --- 4. FastGPS chronological ramp: same teal identity, lightness carrying time (first light -> last dark)
   fast_ramp  <- grDevices::colorRampPalette(c("#BFE8E4", "#0E5C57"))
   col_rm     <- c(satellite = "#C9A227", distance = "#C25B56", speed = "#B23A3A",
-                  residual = "#9A3412", time_error = "#9D174D")
+                  residual = "#9A3412", residual_m = "#705226", time_error = "#9D174D")
 
   kept <- !removed
   popup <- p$popup
@@ -321,6 +321,7 @@
   if (p$counts$distance > 0)  add(sprintf("removed: distance (%d)",  p$counts$distance),  4, col_rm[["distance"]])
   if (p$counts$satellite > 0) add(sprintf("removed: satellites (%d)", p$counts$satellite), 4, col_rm[["satellite"]])
   if ((p$counts$residual %||% 0) > 0) add(sprintf("removed: residual (%d)", p$counts$residual), 4, col_rm[["residual"]])
+  if ((p$counts$residual_m %||% 0) > 0) add(sprintf("removed: native RMS (%d)", p$counts$residual_m), 4, col_rm[["residual_m"]])
   if ((p$counts$time_error %||% 0) > 0) add(sprintf("removed: time error (%d)", p$counts$time_error), 4, col_rm[["time_error"]])
   if (!is.null(deploy)) add("deployment", 23, "white", col_deploy)
   if (!is.null(popup))  add("pop-up", 23, "white", col_popup)

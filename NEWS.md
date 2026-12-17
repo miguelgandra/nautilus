@@ -45,9 +45,15 @@
 * `importTagData()` selects one WC folder per deployment, reports competing runs,
   and reads solved FastGPS and paired Locations exports from the selected folder.
   Fastloc residual, clock error, and satellite counts are retained when available.
+  Raw Fastloc captures and satellite measurements from the selected run travel
+  with the imported tag, including when a raw-only export is selected.
 * `filterLocations()` adds opt-in Fastloc residual and clock-error thresholds.
   Saved batches retain deployments without fixes. Track reconstruction now uses
   the Fastloc radius for FastGPS fixes with numeric satellite counts.
+* `solveFastloc()` fills missing WC Fastloc fixes in tag datasets using broadcast
+  GPS ephemerides from local files or a cache with automatic BKG downloads.
+  Solver diagnostics travel with the tag. `filterLocations(max.residual.m = ...)`
+  screens the native range-fit residual in metres.
 
 ## Cohort distributions
 

@@ -78,6 +78,7 @@ test_that("a WC folder is selected as a unit, including a newer location-only fo
   expect_equal(ancillary$positions$data$lat, 38.2)
   expect_identical(ancillary$positions$data$type, "FastGPS")
   expect_null(ancillary$dry)
+  expect_null(ancillary$fastloc)
   expect_identical(ancillary$wc_import$used_files, recent)
   expect_true(is.na(ancillary$wc_import$archive))
   expect_setequal(ancillary$wc_import$candidates, c(old, newest))
@@ -86,8 +87,37 @@ test_that("a WC folder is selected as a unit, including a newer location-only fo
   expect_identical(explicit$wc_import$folder, old)
   expect_true(any(explicit$dry$data$dry))
   expect_equal(explicit$positions$data$type, c("FastGPS", "Argos"))
+  expect_equal(explicit$fastloc$snapshots$capture_datetime, f$time + 5)
   nested_import <- getTagMetadata(.fastloc_import(f, "legacy/old")[[1]])$ancillary
   expect_equal(nested_import$positions$data$lat, 38.9)
+})
+
+test_that("raw-only runs use the same verified ranking and retain only the selected captures", {
+  f <- .fastloc_fixture()
+  on.exit(unlink(f$root, recursive = TRUE))
+  folder <- file.path(f$dep, "WC")
+  old <- .fastloc_file(folder, "61700-1", f$time + 5, lat = NA_real_, lon = NA_real_)
+  raw <- .fastloc_file(folder, "61700-2", f$time + 15, lat = NA_real_, lon = NA_real_)
+  expect_warning(tags <- .fastloc_import(f), "selected WC run.*61700-2.*skipped.*61700-1")
+  ancillary <- getTagMetadata(tags[[1]])$ancillary
+  expect_null(ancillary$positions)
+  expect_equal(ancillary$fastloc$snapshots$capture_datetime, f$time + 15)
+  expect_equal(ancillary$fastloc$measurements$prn, c(1, 2))
+  expect_identical(ancillary$wc_import$snapshot_file, raw)
+  expect_true(old %in% ancillary$wc_import$skipped_files)
+})
+
+test_that("a corroborated Locations fallback inherits the selected capture ID", {
+  f <- .fastloc_fixture()
+  on.exit(unlink(f$root, recursive = TRUE))
+  folder <- file.path(f$dep, "WC")
+  .fastloc_file(folder, "61700-1", f$time + c(5, 25), lat = NA_real_, lon = NA_real_)
+  .fastloc_locations(folder, "61700-1", f$time + 8.2)
+  expect_warning(tags <- .fastloc_import(f), "using Locations after FastGPS supplied no usable solves")
+  anc <- getTagMetadata(tags[[1]])$ancillary
+  expect_equal(anc$positions$data$snapshot_id, anc$fastloc$snapshots$snapshot_id[1L])
+  expect_equal(anc$positions$data$datetime, f$time + 8.2)
+  expect_false(any(anc$fastloc$snapshots$ambiguous))
 })
 
 test_that("the newest within-folder run pairs with its own Locations file", {

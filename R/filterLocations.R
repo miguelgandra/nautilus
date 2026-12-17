@@ -36,8 +36,10 @@
 #'   retained, and other position types are not assessed by satellite count.
 #' @param max.residual Optional exclusive upper limit on the WC FastGPS residual. Fixes at or
 #'   above the limit are removed. A missing residual is reported and the fix is retained by this check.
-#' @param max.time.error.s Optional upper limit on the absolute WC FastGPS time error, in seconds.
+#' @param max.time.error.s Optional upper limit on the absolute FastGPS time error, in seconds.
 #'   A missing time error is reported and the fix is retained by this check.
+#' @param max.residual.m Optional exclusive upper limit on the native code-range fit RMS in metres
+#'   (`residual_rms_m`), for fixes from [solveFastloc()]. The default is `NULL`.
 #' @param control A [filterLocationsControl()] object or a named list of its arguments specifying
 #'   minimum fix separation, the iteration limit and an optional direction-reversal test.
 #'   \code{NULL} (default) uses the constructor defaults.
@@ -93,8 +95,8 @@
 #' \enumerate{
 #'   \item Satellite count: remove \code{"FastGPS"} fixes with a known count below
 #'     \code{min.satellites}.
-#'   \item Residual and clock error: apply \code{max.residual} and \code{max.time.error.s}
-#'     to Fastloc fixes with the requested diagnostic available.
+#'   \item Residual and clock error: apply \code{max.residual} to WC fixes, \code{max.residual.m}
+#'     to native Fastloc fits, and \code{max.time.error.s} to Fastloc fixes with a clock-error estimate.
 #'   \item Distance: remove eligible fixes farther than \code{max.distance.km} from the reference
 #'     deployment location. If that location is unavailable, a warning is issued and the distance
 #'     check is skipped for that deployment; other checks continue.
@@ -197,7 +199,8 @@ filterLocations <- function(data,
                             compress = TRUE,
                             verbose = "detailed",
                             max.residual = NULL,
-                            max.time.error.s = NULL) {
+                            max.time.error.s = NULL,
+                            max.residual.m = NULL) {
 
 
   ##############################################################################
@@ -225,6 +228,7 @@ filterLocations <- function(data,
   .assert_count(min.satellites, "min.satellites", min = 1L, null_ok = TRUE)
   .assert_number(max.residual, "max.residual", min = 0, null_ok = TRUE)
   .assert_number(max.time.error.s, "max.time.error.s", min = 0, null_ok = TRUE)
+  .assert_number(max.residual.m, "max.residual.m", min = 0, null_ok = TRUE)
   .assert_writable_file(plot.file, "plot.file", ext = "pdf")   # fail-fast: parent dir must exist
   # diagnostic-map background canvas: "land"/"none"/"satellite"(+ a pre-fetched raster) are live
   basemap.control <- .as_control(basemap.control, basemapControl, "nautilus_basemap", "basemap.control")
@@ -253,6 +257,7 @@ filterLocations <- function(data,
   do_dist  <- !is.null(max.distance.km)
   do_speed <- !is.null(max.speed.kmh)
   do_residual <- !is.null(max.residual)
+  do_residual_m <- !is.null(max.residual.m)
   do_time_error <- !is.null(max.time.error.s)
 
   # the speed and distance checks compute great-circle geometry
@@ -280,6 +285,7 @@ filterLocations <- function(data,
   # need only report counts (the numbers stay available without being repeated 52 times)
   criteria <- c(if (do_sat)   sprintf("Minimum satellites: %d", min.satellites),
                 if (do_residual) sprintf("Fastloc residual must be below: %g", max.residual),
+                if (do_residual_m) sprintf("Native Fastloc RMS must be below: %g m", max.residual.m),
                 if (do_time_error) sprintf("Maximum Fastloc time error: %g s", max.time.error.s),
                 if (do_dist)  sprintf("Maximum distance: %g km from deployment", max.distance.km),
                 if (do_speed) sprintf("Maximum speed: %g km/h", max.speed.kmh))
@@ -312,6 +318,7 @@ filterLocations <- function(data,
   # per-criterion tallies for the SUMMARY breakdown (why fixes were discarded, not just how many)
   total_sat <- 0L; total_dist <- 0L; total_speed <- 0L
   total_residual <- total_time_error <- 0L
+  total_residual_m <- 0L
   missing_qc <- character()
 
   for (i in seq_len(r$n)) {
@@ -323,6 +330,14 @@ filterLocations <- function(data,
 
     meta <- .getMeta(x)
     pos  <- .tagPositions(x)                          # canonical record: datetime,type,lon,lat,quality
+    fastloc <- meta$ancillary$fastloc
+    occupied <- c(pos$snapshot_id, meta$ancillary$positions$rejected$snapshot_id)
+    pending <- sum(!fastloc$snapshots$snapshot_id %in% occupied)
+    if (lvl >= 1L && pending > 0L) {
+      next_step <- if (is.null(fastloc$diagnostics)) "Run solveFastloc() to attempt them." else
+        "See the tag's Fastloc diagnostics."
+      cli::cli_text("{pending} stored Fastloc capture(s) lack a fix. {next_step}")
+    }
 
     # nothing to screen: no position fixes for this deployment
     if (!nrow(pos)) {
@@ -354,7 +369,7 @@ filterLocations <- function(data,
     reason <- rep(NA_character_, n_fix)               # NA while retained; set to the removing check
     removed <- rep(FALSE, n_fix)
 
-    counts <- list(satellite = 0L, residual = 0L, time_error = 0L, distance = 0L, speed = 0L)
+    counts <- list(satellite = 0L, residual = 0L, residual_m = 0L, time_error = 0L, distance = 0L, speed = 0L)
 
     # ---- 1. satellite count (Fastloc-GPS only) ------------------------------------------------
     if (do_sat) {
@@ -364,13 +379,21 @@ filterLocations <- function(data,
     }
 
     fast <- removable & pos$type %in% "FastGPS"
+    native <- (pos$position_method %||% rep(NA_character_, n_fix)) %in% "native_fastloc"
     unknown <- character()
     if (do_residual) {
       residual <- pos$residual %||% rep(NA_real_, n_fix)
-      hit <- which(!removed & fast & is.finite(residual) & residual >= max.residual)
+      hit <- which(!removed & fast & !native & is.finite(residual) & residual >= max.residual)
       removed[hit] <- TRUE; reason[hit] <- "residual"; counts$residual <- length(hit)
-      n_missing <- sum(fast & !is.finite(residual))
+      n_missing <- sum(fast & !native & !is.finite(residual))
       if (n_missing) unknown <- c(unknown, sprintf("residual missing for %d", n_missing))
+    }
+    if (do_residual_m) {
+      rms <- pos$residual_rms_m %||% rep(NA_real_, n_fix)
+      hit <- which(!removed & fast & native & is.finite(rms) & rms >= max.residual.m)
+      removed[hit] <- TRUE; reason[hit] <- "residual_m"; counts$residual_m <- length(hit)
+      n_missing <- sum(fast & native & !is.finite(rms))
+      if (n_missing) unknown <- c(unknown, sprintf("native residual missing for %d", n_missing))
     }
     if (do_time_error) {
       error <- pos$time_error_s %||% rep(NA_real_, n_fix)
@@ -415,6 +438,7 @@ filterLocations <- function(data,
                 " Argos ", sum(pos$type == "Argos"), " ", bt, " User ", sum(pos$type == "User"), ")")
     if (do_sat)   .log_detail(lvl, "satellites: ", counts$satellite, " removed")
     if (do_residual)   .log_detail(lvl, "residual: ", counts$residual, " removed")
+    if (do_residual_m) .log_detail(lvl, "native residual: ", counts$residual_m, " removed")
     if (do_time_error) .log_detail(lvl, "time error: ", counts$time_error, " removed")
     if (do_dist)  .log_detail(lvl, "distance: ",  counts$distance,  " removed")
     if (do_speed) .log_detail(lvl, "speed: ",     counts$speed,     " removed")
@@ -446,7 +470,7 @@ filterLocations <- function(data,
                               max_speed_kmh = if (do_speed) max.speed.kmh else NA_real_,
                               max_distance_km = if (do_dist) max.distance.km else NA_real_,
                               min_satellites = if (do_sat) min.satellites else NA_integer_,
-                              max_residual = max.residual, max_time_error_s = max.time.error.s,
+                              max_residual = max.residual, max_residual_m = max.residual.m, max_time_error_s = max.time.error.s,
                               removed = n_rm)
     x <- .restoreMeta(x, meta)
 
@@ -462,6 +486,7 @@ filterLocations <- function(data,
     }
     total_sat   <- total_sat   + counts$satellite
     total_residual <- total_residual + counts$residual
+    total_residual_m <- total_residual_m + counts$residual_m
     total_time_error <- total_time_error + counts$time_error
     total_dist  <- total_dist  + counts$distance
     total_speed <- total_speed + counts$speed
@@ -508,6 +533,7 @@ filterLocations <- function(data,
       # why they were removed, one line per ENABLED check (a disabled check has no row, not a zero row)
       if (do_sat)   .log_subdetail(lvl, sprintf("Satellites (< %d): %d", min.satellites, total_sat))
       if (do_residual)   .log_subdetail(lvl, sprintf("Residual (>= %g): %d", max.residual, total_residual))
+      if (do_residual_m) .log_subdetail(lvl, sprintf("Native residual (>= %g m): %d", max.residual.m, total_residual_m))
       if (do_time_error) .log_subdetail(lvl, sprintf("Absolute time error (> %g s): %d", max.time.error.s, total_time_error))
       if (do_dist)  .log_subdetail(lvl, sprintf("Distance (> %g km): %d", max.distance.km, total_dist))
       if (do_speed) .log_subdetail(lvl, sprintf("Speed (> %g km/h): %d", max.speed.kmh, total_speed))

@@ -26,7 +26,8 @@
                                colClasses = "character", showProgress = FALSE),
              error = function(e) NULL)
   if (is.null(d)) return(list(file = file, malformed = !isTRUE(file.size(file) == 0), rows = 0L))
-  data.table::setnames(d, make.unique(tolower(trimws(names(d)))))
+  columns <- tolower(trimws(names(d)))
+  data.table::setnames(d, make.unique(columns))
   required <- if (fast) c("day", "time") else c("date", "latitude", "longitude")
   if (!all(required %in% names(d))) return(list(file = file, malformed = TRUE, rows = nrow(d)))
   field <- function(name) {
@@ -48,6 +49,7 @@
   type[tolower(type) %in% "argos"] <- "Argos"
   basis <- rep("legacy_wc", nrow(d))
   timing_ok <- rep(TRUE, nrow(d))
+  raw <- NULL
   if (fast) {
     capture <- .wcTime(paste(field("time"), field("day")))
     offset <- num("time offset")
@@ -55,6 +57,9 @@
     error <- num("time error")
     solution <- capture + ifelse(is.finite(offset), offset, 0) + error
     solution[!has_offset | !is.finite(error)] <- NA
+    raw <- .wcFastlocRaw(d, columns, capture, offset,
+                        capture + ifelse(is.na(field("time offset")), 0, offset),
+                        solution, field("count"), num("range bits"))
     datetime <- solution
     datetime[is.na(datetime)] <- capture[is.na(datetime)]
     residual <- num("residual")
@@ -77,6 +82,7 @@
                                 residual, satellites_recorded = recorded, bad_sats = discarded,
                                 satellites_used = used, clock_basis = basis, timing_eligible = timing_ok,
                                 source_file = rep(file, nrow(d)))[keep]
+  if (!is.null(raw)) pos$snapshot_id <- raw$ids[keep]
   pos <- unique(pos)
   data.table::setorderv(pos, "datetime")
   values <- function(x) unique(x[!is.na(x) & nzchar(x)])
@@ -85,7 +91,7 @@
        ptt = values(c(field("ptt"), if (fast) field("name")[grepl("^[0-9]+$", field("name"))])),
        rejected = sum(!keep & !tolower(type) %in% "user" &
                         (!is.na(field("latitude")) | !is.na(field("longitude")))),
-       snapshot_rows = if (fast) nrow(d) else 0L)
+       raw = raw)
 }
 
 .wcManifest <- function(path) {
@@ -122,9 +128,16 @@
 }
 
 .wcSamePositions <- function(a, b) {
-  cols <- setdiff(names(a), "source_file")
+  cols <- setdiff(names(a), c("source_file", "snapshot_id"))
   !is.null(a) && !is.null(b) && nrow(a) == nrow(b) && nrow(a) > 0L &&
     data.table::fsetequal(a[, cols, with = FALSE], b[, cols, with = FALSE])
+}
+
+.wcSameFixFile <- function(a, b) {
+  empty <- function(x) is.null(x$positions) || !nrow(x$positions)
+  same_positions <- (empty(a) && empty(b)) || .wcSamePositions(a$positions, b$positions)
+  same_positions && identical(as.list(a$raw$snapshots), as.list(b$raw$snapshots)) &&
+    identical(as.list(a$raw$measurements), as.list(b$raw$measurements)) && identical(a$raw$wc_time, b$raw$wc_time)
 }
 
 # Equivalent solutions can share one place in the ranking. Keep the candidate
@@ -145,8 +158,15 @@
 }
 
 .wcSameRunOutput <- function(a, b) {
-  same <- function(x, y) (is.null(x) && is.null(y)) || .wcSamePositions(x, y)
-  same(a$fast$positions, b$fast$positions) && same(a$loc$positions, b$loc$positions)
+  .wcSameFixFile(a$fast, b$fast) && .wcSameFixFile(a$loc, b$loc)
+}
+
+.wcRunPriority <- function(run) {
+  if (is.null(run)) return(0L)
+  if (run$nfast > 0L) return(3L)
+  if (run$npositions > 0L) return(2L)
+  if (run$snapshot_rows > 0L) return(1L)
+  0L
 }
 
 .wcRunLabel <- function(run) {
@@ -199,8 +219,8 @@
     # A Locations-only match has no raw capture to map through the archive lag.
     gps$timing_eligible <- rep(FALSE, nrow(gps))
   }
-  data <- data.table::rbindlist(list(fast, gps, rest, other), use.names = TRUE)
-  data <- unique(data, by = c("datetime", "type", "lon", "lat"))
+  data <- data.table::rbindlist(list(fast, gps, rest, other), use.names = TRUE, fill = TRUE)
+  data <- unique(data, by = intersect(c("datetime", "type", "lon", "lat", "snapshot_id"), names(data)))
   data.table::setorderv(data, "datetime")
   list(data = data, conflicts = conflicts, paired_files = files, unpaired = unpaired)
 }
@@ -251,9 +271,10 @@
     choose_role <- function(which_files) {
       options <- parsed[which_files]
       usable <- Filter(function(x) (nrow(x$positions) %||% 0L) > 0L, options)
+      if (!length(usable)) usable <- Filter(function(x) !is.null(x$raw), options)
       if (length(usable)) options <- usable
       if (length(usable) > 1L) {
-        same <- vapply(options[-1L], function(x) .wcSamePositions(options[[1L]]$positions, x$positions), logical(1))
+        same <- vapply(options[-1L], function(x) .wcSameFixFile(options[[1L]], x), logical(1))
         if (!all(same)) return(NULL)
       }
       if (length(options)) options[[1L]] else NULL
@@ -268,7 +289,7 @@
          belongs = belongs, rejected_identity = wrong_id || wrong_ptt, raw_only = raw_only,
          nfast = count_type(fast) + count_type(loc), in_window = in_window,
          npositions = sum(c(nrow(fast$positions), nrow(loc$positions))),
-         fast = fast, loc = loc, snapshot_rows = sum(vapply(parsed, function(x) x$snapshot_rows %||% 0L, integer(1))),
+         fast = fast, loc = loc, snapshot_rows = nrow(fast$raw$snapshots) %||% 0L,
          invalid = sum(vapply(parsed, function(x) x$rejected %||% 0L, integer(1))),
          malformed = members[vapply(parsed, function(x) isTRUE(x$malformed), logical(1))],
          role_conflict = (sum(is_fast) > 1L && is.null(fast)) || (sum(!is_fast) > 1L && is.null(loc)),
@@ -286,6 +307,7 @@
   if (any(vapply(usable, function(r) isTRUE(r$in_window > 0L), logical(1))))
     usable <- Filter(function(r) isTRUE(r$in_window > 0L), usable)
   if (!length(usable)) usable <- Filter(function(r) r$npositions > 0L, accepted)
+  if (!length(usable)) usable <- Filter(function(r) r$snapshot_rows > 0L, accepted)
   # Numeric file suffixes from different devices cannot order those devices.
   ptts <- unique(unlist(lapply(usable, function(r) r$ptt)))
   distinct <- .wcCollapseCopies(usable, .wcSameRunOutput, identity)
@@ -295,7 +317,7 @@
   if (length(usable) > 1L && !length(pick)) {
     warnings <- c(warnings, paste("could not order WC runs", label_runs(usable)))
   } else if (length(pick)) {
-    skipped <- Filter(function(r) (r$npositions > 0L || !r$raw_only) &&
+    skipped <- Filter(function(r) (r$npositions > 0L || !r$raw_only || .wcRunPriority(run) == 1L) &&
       r$stem != run$stem && !.wcSameRunOutput(run, r), accepted)
     if (length(skipped)) warnings <- c(warnings, sprintf("selected WC run %s, skipped %s",
                                                         label_runs(list(run)), label_runs(skipped)))
@@ -327,10 +349,11 @@
                                             ptt = ptt, start = start, end = end))
   if (!length(inventory)) return(NULL)
   eligible <- Filter(function(x) !x$rejected, inventory)
-  active <- Filter(function(x) !is.null(x$run) && x$run$nfast > 0L, eligible)
-  if (any(vapply(active, function(x) isTRUE(x$run$in_window > 0L), logical(1))))
+  priority <- vapply(eligible, function(x) .wcRunPriority(x$run), integer(1L))
+  highest <- max(c(0L, priority))
+  active <- eligible[highest > 0L & priority == highest]
+  if (highest == 3L && any(vapply(active, function(x) isTRUE(x$run$in_window > 0L), logical(1))))
     active <- Filter(function(x) isTRUE(x$run$in_window > 0L), active)
-  if (!length(active)) active <- Filter(function(x) !is.null(x$run), eligible)
   pick <- integer()
   if (length(active)) {
     devices <- unique(unlist(lapply(active, function(x) x$ptt)))
@@ -347,8 +370,9 @@
       })
       pick <- .wcLatest(lapply(active, function(x) x$run))
       unresolved <- unlist(lapply(eligible, function(x) x$ambiguous), recursive = FALSE)
+      unresolved <- Filter(function(r) .wcRunPriority(r) >= highest, unresolved)
       if (length(pick) && length(unresolved) && !all(vapply(unresolved, function(r) {
-        .wcCompareRuns(active[[pick]]$run, r) > 0
+        .wcRunPriority(r) == highest && .wcCompareRuns(active[[pick]]$run, r) > 0
       }, logical(1)))) pick <- integer()
     }
   } else if (length(eligible) == 1L) {
@@ -412,7 +436,12 @@
   data <- merged$data
   if (nrow(data)) data.table::setorderv(data, "datetime")
   n_fast <- sum(data$type %in% "FastGPS")
-  snapshots <- sum(vapply(selected$runs, function(r) r$snapshot_rows, integer(1)))
+  raw <- run$fast$raw
+  if (!is.null(raw)) {
+    raw$snapshots <- .wcLinkFastloc(raw, data, run$loc$file)
+    raw <- raw[c("snapshots", "measurements")]
+  }
+  snapshots <- nrow(raw$snapshots) %||% 0L
   invalid <- sum(vapply(selected$runs, function(r) r$invalid, integer(1)))
   has_fastgps <- any(grepl("fastgps\\.csv$", unlist(lapply(selected$runs, function(r) r$members)), ignore.case = TRUE))
   notes <- c(if (snapshots && !n_fast) "snapshots present, zero usable solved Fastloc fixes",
@@ -421,11 +450,13 @@
              if (invalid) sprintf("%d WC rows with invalid position or time", invalid),
              if (isTRUE(merged$unpaired)) "could not corroborate a FastGPS/Locations pair; Locations Fastloc fixes skipped",
              if (merged$conflicts) sprintf("%d conflicting FastGPS/Locations matches", merged$conflicts),
+             if (any(raw$snapshots$ambiguous)) sprintf("%d ambiguous Fastloc capture(s)", sum(raw$snapshots$ambiguous)),
              if (n_fast && any(!data$timing_eligible[data$type %in% "FastGPS"]))
                "Fastloc timestamps requiring clock review",
              if (n_fast && !is.null(run$fast) && (nrow(fast) %||% 0L) == 0L) "using Locations after FastGPS supplied no usable solves")
   list(positions = if (nrow(data)) list(source = if ((nrow(fast) %||% 0L) > 0L)
     "Wildlife Computers FastGPS" else "Wildlife Computers Locations", data = as.data.frame(data)),
-    notes = notes, files = unique(c(as.character(data$source_file), merged$paired_files)),
+    fastloc = raw, notes = notes, files = unique(c(as.character(data$source_file), merged$paired_files,
+      if (snapshots) run$fast$file)), snapshot_file = if (snapshots) run$fast$file,
     n_snapshot_rows = snapshots, n_fastloc = n_fast)
 }
