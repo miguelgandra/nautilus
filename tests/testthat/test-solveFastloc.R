@@ -37,7 +37,7 @@
     vis <- head(vis, 10L)
     period <- 299792.458
     phase <- (-(range$range[vis] + 12345) / period) %% 1
-    data.frame(prn = nav$prn[vis], range = round(phase * 32768) %% 32768)
+    data.frame(prn = nav$prn[vis], range = round(phase * 32736) %% 32736)
   })
   meta <- nautilus:::.newNautilusMeta()
   meta$id <- "TRACK_A"
@@ -209,8 +209,8 @@ test_that("arbitrary code offsets and one erroneous satellite do not become fals
   f <- .flSetup(tempfile(), n = 1L)
   altered <- f$fixes[[1L]]
   bad <- altered$prn[2L]
-  altered$range <- (altered$range + 21000) %% 32768
-  altered$range[2L] <- (altered$range[2L] + 800) %% 32768
+  altered$range <- (altered$range + 21000) %% 32736
+  altered$range[2L] <- (altered$range[2L] + 800) %% 32736
   f$fixes[[1L]] <- altered
   tag <- .flTag(f, .flCsv(f))
   out <- solveFastloc(tag, ephemeris = f$nav, verbose = 0)[[1L]]
@@ -220,6 +220,83 @@ test_that("arbitrary code offsets and one erroneous satellite do not become fals
   expect_lt(abs(p$lon - f$truth$lon), 0.001)
   expect_lt(abs(p$lat - f$truth$lat), 0.001)
   expect_false(anc$fastloc$diagnostics$satellites[[1L]]$used[altered$prn == bad])
+})
+
+test_that("range phases wrap over 32736 counts and out-of-period codes are excluded", {
+  f <- .flSetup(tempfile())
+  f$fixes[[1L]] <- data.frame(prn = 1:7, range = c(0, 1, 16368, 32734, 32735, 32736, 32767))
+  f$fixes[[2L]] <- data.frame(prn = 1:5, range = c(10, 20, 30, 40, 32736))
+  tag <- .flTag(f, .flCsv(f))
+  observed <- NULL
+  testthat::local_mocked_bindings(.fastlocCandidates = function(nav, phase, ...) {
+    observed <<- data.frame(prn = nav$prn, phase = phase)
+    list()
+  }, .package = "nautilus")
+
+  out <- solveFastloc(tag, ephemeris = f$nav, verbose = 0)[[1L]]
+  raw <- getTagMetadata(out)$ancillary$fastloc
+  step_m <- 299792.458 / 32736
+  expect_equal(observed$prn, 1:5)
+  expect_equal(observed$phase, c(0, 299792.458 - step_m, 299792.458 / 2, 2 * step_m, step_m),
+               tolerance = 1e-8)
+  expect_equal(raw$diagnostics$status, c("no_acceptable_fit", "too_few_satellites"))
+  expect_equal(raw$measurements, getTagMetadata(tag)$ancillary$fastloc$measurements)
+})
+
+test_that("stationary Fastloc captures recover the known position with the corrected range scale", {
+  # Thirteen stationary captures on 2026-12-18, with the original code counts
+  # and clock offset retained under a synthetic tag ID. The navigation fixture
+  # contains the eight selected GPS records from BKG's daily RINEX file:
+  # BRDC00WRD_S_20263520000_01D_MN.rnx.gz (MD5 28e6e8a501a1dbcb4c483a5d151d30a7).
+  csv <- testthat::test_path("fixtures", "fastloc-stationary-FastGPS.csv")
+  nav <- testthat::test_path("fixtures", "fastloc-stationary-nav.rnx")
+  meta <- nautilus:::.newNautilusMeta()
+  meta$id <- "STATIONARY"
+  meta$deployment$datetime <- as.POSIXct("2026-12-18 11:37:00", tz = "UTC")
+  meta$deployment$recovery_datetime <- as.POSIXct("2026-12-18 12:47:00", tz = "UTC")
+  # Use the coarse position supplied to the original benchmark, independently
+  # of the surveyed reference position (-28.62711, 38.54169).
+  meta$deployment$lon <- -28.625
+  meta$deployment$lat <- 38.54167
+  tag <- nautilus:::new_nautilus_tag(data.table::data.table(
+    ID = "STATIONARY", datetime = meta$deployment$datetime + 0:4, depth = 1:5), meta)
+  tag <- .flTag(list(tag = tag), csv)
+
+  out <- solveFastloc(tag, ephemeris = nav, height.m = 20, verbose = 0)[[1L]]
+  anc <- getTagMetadata(out)$ancillary
+  p <- anc$positions$data
+  expect_equal(anc$fastloc$diagnostics$status, c(rep("too_few_satellites", 2L), rep("solved", 11L)))
+  expect_equal(p$snapshot_id, 3:13)
+  expect_equal(p$satellites_used, c(5L, 7L, 7L, rep(6L, 8L)))
+  expect_true(all(p$bad_sats == 0L))
+  expect_true(all(!p$timing_eligible))
+
+  error_m <- 1000 * nautilus:::.trackDistance(p$lon, p$lat, -28.62711, 38.54169)
+  expect_lt(median(error_m), 55)
+  expect_lt(sqrt(mean(error_m^2)), 110)
+  expect_lt(max(error_m), 240)
+  expect_true(all(p$residual_rms_m < 25))
+  # The original 11:55:44 and 11:59:44 six-satellite fixes were hundreds of
+  # metres away; the intervening 11:57:44 capture was ambiguous.
+  last <- match(11:13, p$snapshot_id)
+  expect_true(all(error_m[last] < 65))
+  expect_true(all(p$residual_rms_m[last] < 15))
+  expect_true(all(abs(p$time_error_s[last] + 0.74) < 0.10))
+})
+
+test_that("corrected ranges resolve a large negative clock offset without a time anchor", {
+  f <- .flSetup(tempfile(), n = 1L)
+  # Synthetic analogue of the approximately 42-second offset on PIN_18.
+  # The phases were generated six seconds after the original capture time.
+  f$capture <- f$capture + 48
+  tag <- .flTag(f, .flCsv(f))
+  out <- solveFastloc(tag, ephemeris = f$nav, clock.window.s = 60, verbose = 0)[[1L]]
+  p <- getTagMetadata(out)$ancillary$positions$data
+  expect_equal(p$snapshot_id, 1L)
+  expect_lt(1000 * nautilus:::.trackDistance(p$lon, p$lat, f$truth$lon, f$truth$lat), 100)
+  expect_lt(abs(p$time_error_s + 42), 0.5)
+  expect_lt(p$residual_rms_m, 10)
+  expect_false(p$timing_eligible)
 })
 
 test_that("near-tied distinct positions stay ambiguous", {

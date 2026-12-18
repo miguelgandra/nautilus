@@ -88,7 +88,9 @@ screen the resulting positions.
 }
 \details{
 Supports the WC 15-bit Range encoding and GPS L1 C/A broadcast
-navigation messages. The solver searches for integer-millisecond code
+navigation messages. Range counts use 32 subdivisions per C/A chip, or
+32736 counts per millisecond. Counts outside 0 to 32735 are excluded from
+the fit. The solver searches for integer-millisecond code
 ambiguities within the stated position and clock bounds. It requires at
 least five distinct satellites with healthy, in-fit ephemerides and rejects
 unresolved competing solutions. It uses a fixed height and code phase for

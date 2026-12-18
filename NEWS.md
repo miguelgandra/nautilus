@@ -64,6 +64,9 @@
   GPS ephemerides from local files or a cache with automatic BKG downloads.
   Solver diagnostics travel with the tag. `filterLocations(max.residual.m = ...)`
   screens the native range-fit residual in metres.
+* `solveFastloc()` uses 32,736 range counts per GPS C/A code period, as
+  validated against stationary and at-sea Fastloc captures. This improves
+  fix accuracy and reduces ambiguous solutions.
 
 ## Cohort distributions
 

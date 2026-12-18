@@ -1,6 +1,8 @@
 # WGS84 and GPS LNAV constants. The phase of the L1 C/A code repeats every ms.
 .fastlocC <- 299792458
 .fastlocPeriod <- .fastlocC / 1000
+# WC range counts divide each of the 1023 C/A chips into 32 subdivisions.
+.fastlocRangeCounts <- 1023 * 32
 .fastlocMaxClockWindow <- 120
 .fastlocA <- 6378137
 .fastlocE2 <- 6.6943799901413165e-3
@@ -179,7 +181,7 @@
   if (nrow(eph) < 5L) return(list(status = "missing_ephemeris", coverage = coverage))
   match_prn <- match(eph$prn, sats$prn)
   # WC 15-bit Range increases in the opposite direction to code delay.
-  phase <- ((-sats$range[match_prn] / 32768) %% 1) * .fastlocPeriod
+  phase <- ((-sats$range[match_prn] / .fastlocRangeCounts) %% 1) * .fastlocPeriod
   candidates <- .fastlocCandidates(eph, phase, gps, frame, radius, window, max_rms)
   if (!length(candidates)) return(list(status = "no_acceptable_fit", coverage = coverage))
   best <- candidates[[1L]]
