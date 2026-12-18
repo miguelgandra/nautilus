@@ -461,7 +461,9 @@ NULL
 .probeSensorCSV <- function(f, active_mapping, active_mapping_norm, blacklist_norm = character(0)) {
   # The LITE header is fixed. Inferring it from a sample of ragged optode rows can hide a valid export.
   first <- tryCatch(readLines(f, n = 1L, warn = FALSE), error = function(e) character(0))
-  lite_header <- unlist(strsplit(sub("^\ufeff", "", first), ",", fixed = TRUE), use.names = FALSE)
+  # CATS exports may contain Latin-1 headers. Preserve their bytes until header normalization.
+  lite_header <- unlist(strsplit(sub("^\ufeff", "", first, useBytes = TRUE), ",",
+                                 fixed = TRUE, useBytes = TRUE), use.names = FALSE)
   header <- if (.isCEiiALiteOxygen(lite_header)) lite_header else
     tryCatch(names(data.table::fread(f, nrows = 0)), error = function(e) NULL)
   if (is.null(header) || !length(header)) return(NULL)

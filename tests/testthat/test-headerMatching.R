@@ -86,3 +86,41 @@ test_that("importTagData matches real CATS camera headers via default mappings (
   # gyro should have been standardized from deg/s to rad/s (0.5 deg/s -> ~0.0087)
   expect_lt(median(abs(dt_out$gx), na.rm = TRUE), 0.05)
 })
+
+test_that("importTagData reads Latin-1 CATS headers in explicit and automatic formats", {
+  folder <- tempfile("cats_latin1_")
+  dir.create(file.path(folder, "CMD"), recursive = TRUE)
+  on.exit(unlink(folder, recursive = TRUE), add = TRUE)
+  path <- file.path(folder, "CMD", "sensor.csv")
+
+  header <- paste(c(
+    "Date (UTC)", "Time (UTC)",
+    "Accelerometer X [m/s\u00b2]", "Accelerometer Y [m/s\u00b2]", "Accelerometer Z [m/s\u00b2]",
+    "Gyroscope X [mrad/s]", "Gyroscope Y [mrad/s]", "Gyroscope Z [mrad/s]",
+    "Magnetometer X [\u00b5T]", "Magnetometer Y [\u00b5T]", "Magnetometer Z [\u00b5T]",
+    "Temperature (imu) [\u00b0C]", "Depth (200bar) 1 [m]", "Depth (200bar) 2 [\u00b0C]"
+  ), collapse = ",")
+  dt <- as.POSIXct("2020-01-01 00:00:00", tz = "UTC") + 0:2
+  rows <- paste(format(dt, "%d.%m.%Y"), format(dt, "%H:%M:%S"),
+                "9.80665,-9.80665,0,1000,2000,-1000,10,20,30,99,42,18.3", sep = ",")
+  .write_crlf(c(iconv(header, from = "UTF-8", to = "latin1"), rows), path)
+  expect_false(validUTF8(readLines(path, n = 1L)))
+
+  meta <- data.frame(ID = basename(folder), tag = "CATS", tagging_date = dt[1L],
+                     deploy_lon = -25, deploy_lat = 38)
+  channels <- c("ax", "ay", "az", "gx", "gy", "gz", "mx", "my", "mz", "depth", "temp")
+  for (fmt in c("cats", "auto")) {
+    expect_warning(tags <- importTagData(folder, format = fmt, metadata = meta, verbose = "quiet"), NA)
+    expect_named(tags, basename(folder))
+    tag <- tags[[1L]]
+    expect_s3_class(tag, "nautilus_tag")
+    expect_true(all(channels %in% names(tag)))
+    expect_equal(nrow(tag), length(dt))
+    expect_equal(tag$datetime, dt)
+    expect_equal(tag$ax, rep(1, 3))
+    expect_equal(tag$gx, rep(1, 3))
+    expect_equal(tag$mx, rep(10, 3))
+    expect_equal(tag$depth, rep(42, 3))
+    expect_equal(tag$temp, rep(18.3, 3))
+  }
+})

@@ -63,6 +63,29 @@ test_that("CEiiA imports oxygen observations, status, short rows and clock repai
   expect_identical(shifted$clock_text, qc$clock_text)
 })
 
+test_that("CEiiA LITE oxygen imports handle UTF-8 BOM and Latin-1 headers", {
+  f <- .oxygenFixture()
+  on.exit(unlink(f$folder, recursive = TRUE), add = TRUE)
+  variants <- list(
+    utf8_bom = enc2utf8(c(paste0("\ufeff", f$lines[1L]), f$lines[-1L])),
+    latin1 = iconv(f$lines, from = "UTF-8", to = "latin1")
+  )
+  for (lines in variants) {
+    .write_crlf(lines, f$path)
+    expect_warning(tags <- importTagData(f$folder, sensor.subdirectory = "data", format = "auto",
+                                         metadata = f$md, required.sensors = c("oxygen", "oxygen_sat"),
+                                         verbose = "quiet"), NA)
+    expect_named(tags, basename(f$folder))
+    tag <- tags[[1L]]
+    expect_equal(nrow(tag), 8L)
+    expect_equal(tag$oxygen, c(NA, 258, NA, 260, NA, NA, 240, NA))
+    expect_equal(tag$oxygen_sat, c(NA, 104, NA, 107, NA, NA, 101, NA))
+    export <- getTagMetadata(tag)$processing[[1L]]$export$ceiia_files[[1L]]
+    expect_equal(export$recovered_csv_rows, 2)
+    expect_equal(export$timestamp_carries, 1)
+  }
+})
+
 test_that("ambiguous short oxygen CSV rows fail visibly instead of truncating the import", {
   f <- .oxygenFixture()
   .write_crlf(c(f$lines[1:4], "25/8/29 16:05:08:000,4,99"), f$path)
