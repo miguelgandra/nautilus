@@ -34,6 +34,7 @@ data.frame, or a list of them (see \code{\link[=processTagData]{processTagData()
 
 \item{color.by}{Character. Name of the column mapped to colour. Default \code{"temp"}.
 A constant channel uses a uniform trace without a colour bar.
+Only finite colour readings paired with finite depth contribute to binning and the colour scale.
 Use \code{"oxygen"} for dissolved oxygen concentration or \code{"oxygen_sat"} for percent air saturation.
 Sparse oxygen readings appear as coloured points, with the surrounding depth trace in a neutral
 colour when \code{geom} includes a line.}
@@ -74,7 +75,8 @@ high-resolution records legible and fast to draw. Default 5; set \code{NULL} to 
 Independent of \code{plot}: set either or both. The function manages the device itself. Default \code{NULL}.}
 
 \item{ncols, nrows}{Integer. Grid columns / rows per page. If \code{NULL} (default) both are chosen
-automatically (up to 2 columns and 5 rows per page).}
+automatically (up to 2 columns and 5 rows per page). A shared legend is allocated its own footer
+without reducing the number of deployment panels.}
 
 \item{theme}{A \code{\link[=plotTheme]{plotTheme()}} object, or a list of overrides, controlling the visual style: text
 scaling (\code{cex}), font family, the ink / axis colours of the panel chrome, and the \code{sequential} ramp

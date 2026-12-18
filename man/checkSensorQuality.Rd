@@ -38,6 +38,7 @@ datasets.}
 
 \item{interpolate}{Logical; whether isolated spikes are linearly interpolated from adjacent samples
 (default \code{TRUE}) rather than left as \code{NA}. Sustained anomalies are never interpolated.
+Readings outside a configured physical range are always left as \code{NA} when repairs are applied.
 This also determines the proposed treatment described in a report-only run.
 \code{oxygen} and \code{oxygen_sat} are screened at their observed cadence. Applied oxygen repairs mask
 affected measurements. The original measurements and logger QC flags remain in tag metadata.}
@@ -48,7 +49,7 @@ regular sampling interval.}
 
 \item{plot}{Logical; whether to display the diagnostic report on the active graphics device (default
 \code{FALSE}). The report contains an overview and detail pages for deployments with sustained
-anomalies.}
+anomalies or physical range violations.}
 
 \item{plot.file}{Optional path to a multi-page diagnostic PDF, independent of \code{plot}. The name
 must end in \code{.pdf} and the parent directory must exist. Default \code{NULL}.}
@@ -85,16 +86,17 @@ zero-row table when no anomalies are found. Columns are \code{id}, \code{channel
 \code{message}.}
 }
 
-In \code{issues}, \code{severity} is \code{"warning"} for sustained anomalies and \code{"info"}
+In \code{issues}, \code{severity} is \code{"warning"} for sustained anomalies or range violations and \code{"info"}
 for isolated spikes only; these labels do not themselves issue R warnings. \code{n_corrected} counts
-selected spike samples and initially flagged block samples, including in report-only runs. It
+selected spike samples, initially flagged block samples and out-of-range readings, including in report-only runs.
+Physical range violations are counted separately in the issue message. The count
 excludes additional missing-gap cleanup and does not confirm successful interpolation.
 \code{spikes} counts isolated-spike groups and \code{blocks} counts contiguous flagged block runs.
 \code{pct_affected} estimates affected duration relative to the full recording span; it is not the
 percentage of rows replaced.
 }
 \description{
-Screens selected sensor channels for abrupt changes and prolonged constant readings using
+Screens selected sensor channels for out-of-range values, abrupt changes and prolonged constant readings using
 channel-specific thresholds. Detected anomalies are reported for review; optional repairs replace
 affected values with interpolated estimates or missing values without deleting rows from the sensor
 time series.
@@ -109,6 +111,9 @@ surviving channels before deriving movement, dive or environmental metrics.
 Each channel is assessed independently using its \code{\link[=anomalyControl]{anomalyControl()}} settings:
 
 \describe{
+\item{Physical limits}{The optional \code{valid.range} gives inclusive lower and upper limits.
+Observed readings outside those limits, including infinite readings, are flagged and masked
+before the rate and stall tests. They are never interpolated. Existing missing values are ignored.}
 \item{Abrupt changes}{Sample-to-sample changes exceeding the resolution gate and
 \code{rate.threshold} are grouped when separated by no more than \code{outlier.window} minutes,
 using the nominal sampling frequency. A group of exactly two flagged changes is treated as an
@@ -155,17 +160,18 @@ history. Caller-owned sensor data and metadata are never modified; returned data
 copies, ordered by timestamp, so later edits to them cannot change the input.
 
 With \code{apply = TRUE}, each checked, non-empty deployment receives a history entry recording the
-screened channels, detector count, application mode and interpolation setting. The full channel controls
-and a sample-level anomaly mask are not stored in that entry. No deployment-exclusion log is written.
+screened channels, detector count, application mode and interpolation setting. Configured physical
+limits and their per-channel violation counts are also recorded. The full channel controls and a
+sample-level anomaly mask are not stored in that entry. No deployment-exclusion log is written.
 }
 
 \subsection{Diagnostic report}{
 
 The overview lists findings by deployment and channel, ordered by severity and affected duration.
-Detail pages are drawn for deployments with stall or malfunction blocks, and include all anomalous
-channels in those deployments. Deployments with isolated spikes only appear in the overview.
-Traces and markers show the original readings and proposed treatment, not a verification of the
-repaired signal.
+Detail pages are drawn for deployments with stall or malfunction blocks or physical range violations,
+and include all anomalous channels in those deployments. Deployments with isolated spikes only appear in the overview.
+Traces and markers show the original readings and proposed treatment, with long traces and removed
+readings decimated for display.
 }
 }
 \examples{

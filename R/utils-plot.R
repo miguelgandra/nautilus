@@ -934,18 +934,27 @@
 #' Bin-average a deployment's data for plotting (fixes the datetime/ID columns from the arguments)
 #' @keywords internal
 #' @noRd
-.downsampleForPlot <- function(tag, id.col, datetime.col, seconds) {
-  if (is.null(seconds) || seconds <= 0) {
-    # no binning, but the same coercion contract must still hold, or a factor depth reaches the renderer
-    dt0 <- data.table::as.data.table(tag)
-    for (col in setdiff(names(dt0), c(id.col, datetime.col))) {
-      if (is.numeric(dt0[[col]])) next
-      z <- .asNumericSafe(dt0[[col]])
-      if (any(is.finite(z))) data.table::set(dt0, j = col, value = z)
-    }
-    return(dt0)
-  }
+.downsampleForPlot <- function(tag, id.col, datetime.col, seconds, depth.col = NULL, color.by = NULL) {
   dt <- data.table::as.data.table(tag)
+  # Apply the same numeric coercion with or without binning.
+  cand <- setdiff(names(dt), c(id.col, datetime.col))
+  for (col in cand) {
+    if (is.numeric(dt[[col]])) next
+    z <- .asNumericSafe(dt[[col]])
+    if (any(is.finite(z)) || col %in% c(depth.col, color.by)) data.table::set(dt, j = col, value = z)
+  }
+  if (!is.null(depth.col) && depth.col %in% names(dt)) {
+    # Work on the plot copy only. An unpaired colour sample must not contribute to a bin containing
+    # valid depth at a different instant (or to the resulting colour scale).
+    bad_depth <- !is.finite(dt[[depth.col]])
+    data.table::set(dt, i = which(bad_depth), j = depth.col, value = NA_real_)
+    if (!is.null(color.by) && color.by %in% names(dt) && is.numeric(dt[[color.by]])) {
+      bad_color <- bad_depth | !is.finite(dt[[color.by]])
+      data.table::set(dt, i = which(bad_color), j = color.by, value = NA_real_)
+    }
+  }
+  if (is.null(seconds) || seconds <= 0) return(dt)
+
   tvec <- dt[[datetime.col]]
   tz <- attr(tvec, "tzone"); if (is.null(tz) || !nzchar(tz)) tz <- "UTC"
   tnum <- .asTimeSeconds(tvec)                       # Date counts DAYS: as.numeric() collapsed the record
@@ -953,14 +962,6 @@
     .abort(c("{.arg datetime.col} ({.val {datetime.col}}) must hold date-times, not {.cls {class(tvec)[1]}}.",
              "i" = "Convert it with {.fn as.POSIXct} before plotting."))
   binvec <- as.POSIXct(floor(tnum / seconds) * seconds, origin = "1970-01-01", tz = tz)
-  # a factor/character numeric column would otherwise be dropped by the is.numeric filter below and the
-  # panel drawn empty, so recover anything that is numeric once the shared contract is applied
-  cand <- setdiff(names(dt), c(id.col, datetime.col))
-  for (col in cand) {
-    if (is.numeric(dt[[col]])) next
-    z <- .asNumericSafe(dt[[col]])
-    if (any(is.finite(z))) data.table::set(dt, j = col, value = z)
-  }
   num_cols <- setdiff(names(dt)[vapply(dt, is.numeric, logical(1))], c(id.col, datetime.col))
   # group by externally-computed vectors, so the source table is never modified (no defensive copy needed)
   by_list <- if (id.col %in% names(dt)) list(.id = dt[[id.col]], .bin = binvec) else list(.bin = binvec)
@@ -984,29 +985,27 @@
 #' @keywords internal
 #' @noRd
 .depthProfileLayout <- function(n, ncols, nrows, legend) {
-  extra <- if (isTRUE(legend) && n >= 2L) 1L else 0L      # a shared legend consumes one grid cell; size for it
   if (is.null(ncols) && is.null(nrows)) {
     ncols <- if (n == 1) 1L else 2L
-    nrows <- min(5L, ceiling((n + extra) / ncols))
+    nrows <- min(5L, ceiling(n / ncols))
   } else if (is.null(nrows)) {
-    nrows <- min(5L, ceiling((n + extra) / ncols))
+    nrows <- min(5L, ceiling(n / ncols))
   } else if (is.null(ncols)) {
-    ncols <- ceiling((n + extra) / nrows)
+    ncols <- ceiling(n / nrows)
   }
   ncols <- as.integer(ncols); nrows <- as.integer(nrows)
   per_page <- ncols * nrows
-  # A shared colour legend takes the LAST grid cell (a single horizontal bar, proportional to one panel)
-  # rather than a full-height side column - far less overwhelming. Only possible when the grid has a spare
-  # cell (>= 2 cells); with a single panel we fall back to that panel's own (compact) legend.
-  reserve  <- isTRUE(legend) && per_page >= 2L
-  capacity <- if (reserve) per_page - 1L else per_page                  # panels per page (last cell = legend)
-  pages    <- split(seq_len(n), ceiling(seq_len(n) / capacity))
+  mat <- matrix(seq_len(per_page), nrow = nrows, ncol = ncols, byrow = TRUE)
+  # A shared legend spans an additional footer row. A lone 1x1 panel retains its compact legend.
+  reserve <- isTRUE(legend) && (n > 1L || per_page > 1L)
+  legend_cell <- if (reserve) per_page + 1L else NA_integer_
+  if (reserve) mat <- rbind(mat, rep(legend_cell, ncols))
+  pages <- split(seq_len(n), ceiling(seq_len(n) / per_page))
 
-  list(matrix = matrix(seq_len(per_page), nrow = nrows, ncol = ncols, byrow = TRUE),
-       widths = rep(1, ncols), heights = rep(1, nrows),
-       per_page = per_page, capacity = capacity, legend_cell = if (reserve) per_page else NA_integer_,
+  list(matrix = mat, widths = rep(1, ncols), heights = c(rep(1, nrows), if (reserve) 0.85),
+       per_page = per_page, capacity = per_page, legend_cell = legend_cell,
        pages = pages, nrows = nrows, ncols = ncols,
-       width = 6.5 * ncols, height = 1.9 * nrows + 1)
+       width = 6.5 * ncols, height = 1.9 * nrows + 1 + if (reserve) 1.6 else 0)
 }
 
 #' Draw a single depth-profile panel
@@ -1019,13 +1018,14 @@
   depth <- d[[depth.col]]
   time  <- d[[datetime.col]]
 
-  # map colours (guard the palette index to 1..length; NAs stay transparent)
-  has_color <- !is.null(color_range) && all(is.finite(color_range)) && diff(color_range) > 0 &&
-    color.by %in% names(d) && any(!is.na(d[[color.by]]))
+  # Only finite depth/metric pairs can be drawn. Unpaired samples must never index the palette.
+  valid_color <- if (is.numeric(d[[color.by]])) is.finite(depth) & is.finite(d[[color.by]]) else rep(FALSE, length(depth))
+  has_color <- !is.null(color_range) && all(is.finite(color_range)) && diff(color_range) > 0 && any(valid_color)
   point_col <- rep(theme$ink, length(depth))                        # no colour variable -> plain ink trace
   if (has_color) {
-    idx <- round(.rescale(d[[color.by]], from = color_range, to = c(1, length(color.pal))))
-    point_col <- color.pal[idx]
+    idx <- round(.rescale(d[[color.by]][valid_color], from = color_range, to = c(1, length(color.pal))))
+    point_col[] <- NA_character_
+    point_col[valid_color] <- color.pal[idx]
   }
 
   graphics::par(mar = c(2.2, 5, 2.2, if (panel.legend) 5 else 1.2))
@@ -1058,7 +1058,7 @@
                  col = theme$axis, col.axis = theme$axis)
 
   graphics::abline(h = 0, lty = 2, lwd = 1.2, col = theme$ink)                          # surface
-  graphics::abline(h = max(depth, na.rm = TRUE), lty = 2, lwd = 1, col = theme$ink)     # maximum depth
+  if (any(is.finite(depth))) graphics::abline(h = max(depth[is.finite(depth)]), lty = 2, lwd = 1, col = theme$ink) # maximum depth
   graphics::legend("topleft", inset = c(0, -0.036), legend = dep$id, text.font = 2, bty = "n",
                    cex = cex * 1.2, text.col = theme$ink)
   graphics::box(col = theme$axis)
@@ -1091,7 +1091,7 @@
   step <- stats::median(dt[dt > 0], na.rm = TRUE)                 # the typical sampling interval
   gap  <- !is.finite(dt) | (is.finite(step) & dt > 4 * step)      # a step far beyond it = a real gap
   x0 <- tnum[-n]; y0 <- depth[-n]; x1 <- tnum[-1]; y1 <- depth[-1]
-  drop <- gap | is.na(y0) | is.na(y1)
+  drop <- gap | !is.finite(y0) | !is.finite(y1)
   x0[drop] <- NA                                                  # segments() skips any NA endpoint
   graphics::segments(x0, y0, x1, y1, col = col[-n], lwd = lwd, lend = 1)
   invisible(NULL)
@@ -1131,7 +1131,7 @@
 
 #' Draw the shared legend cell: a horizontal colour bar and, beneath it, a compact diel-shading key
 #'
-#' Occupies the reserved last grid cell (see .depthProfileLayout(legend = TRUE)). The bar spans the central
+#' Occupies the dedicated footer row (see .depthProfileLayout(legend = TRUE)). The bar spans the central
 #' ~75% of the cell width and a slim band, so it reads as a legend rather than a fourth panel; the freed
 #' space below carries a small Day / Twilight / Night key when diel shading was drawn - the grey bands are
 #' meaningless without it. The swatch fills come from `.dielFills()` (fixed, see there); only their

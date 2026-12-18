@@ -142,3 +142,21 @@ test_that("oxygen quality checks use optode time steps and leave masked readings
   expect_equal(nautilus:::.defaultColorLabel("oxygen"), "Dissolved oxygen (\u00b5mol/L)")
   expect_equal(nautilus:::.timeAtDepthBins(tag$oxygen, as.numeric(tag$datetime), c(0, 400), 3)$time, 80)
 })
+
+test_that("configurable physical limits also screen sparse oxygen readings", {
+  dt <- as.POSIXct("2025-08-29", tz = "UTC") + 0:9
+  oxygen <- c(200, NA, 500, NA, 210, NA, -5, NA, 220, NA)
+  sat <- c(100, NA, 180, NA, 105, NA, 106, NA, 107, NA)
+  d <- data.frame(ID = "OX_BOUNDS", datetime = dt, oxygen = oxygen, oxygen_sat = sat)
+  out <- checkSensorQuality(d, sensors = list(
+    oxygen = anomalyControl(1, 0.01, valid.range = c(0, 350)),
+    oxygen_sat = anomalyControl(1, 0.01, valid.range = c(0, 150))),
+    apply = TRUE, interpolate = TRUE, verbose = "quiet")
+  tag <- out$curated_data[[1L]]
+  oxygen[c(3, 7)] <- NA_real_; sat[3] <- NA_real_
+  expect_equal(tag$oxygen, oxygen)
+  expect_equal(tag$oxygen_sat, sat)
+  expect_equal(out$issues$n_corrected, c(2L, 1L))
+  expect_true(all(out$issues$severity == "warning"))
+  expect_true(all(grepl("out-of-range", out$issues$message, fixed = TRUE)))
+})

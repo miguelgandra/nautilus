@@ -5,7 +5,7 @@
 #' Detect and repair signal-quality anomalies in sensor channels
 #'
 #' @description
-#' Screens selected sensor channels for abrupt changes and prolonged constant readings using
+#' Screens selected sensor channels for out-of-range values, abrupt changes and prolonged constant readings using
 #' channel-specific thresholds. Detected anomalies are reported for review; optional repairs replace
 #' affected values with interpolated estimates or missing values without deleting rows from the sensor
 #' time series.
@@ -28,6 +28,7 @@
 #'   datasets.
 #' @param interpolate Logical; whether isolated spikes are linearly interpolated from adjacent samples
 #'   (default \code{TRUE}) rather than left as \code{NA}. Sustained anomalies are never interpolated.
+#'   Readings outside a configured physical range are always left as \code{NA} when repairs are applied.
 #'   This also determines the proposed treatment described in a report-only run.
 #'   `oxygen` and `oxygen_sat` are screened at their observed cadence. Applied oxygen repairs mask
 #'   affected measurements. The original measurements and logger QC flags remain in tag metadata.
@@ -36,7 +37,7 @@
 #'   regular sampling interval.
 #' @param plot Logical; whether to display the diagnostic report on the active graphics device (default
 #'   \code{FALSE}). The report contains an overview and detail pages for deployments with sustained
-#'   anomalies.
+#'   anomalies or physical range violations.
 #' @param plot.file Optional path to a multi-page diagnostic PDF, independent of \code{plot}. The name
 #'   must end in \code{.pdf} and the parent directory must exist. Default \code{NULL}.
 #' @param return.data Logical; whether to include datasets in the returned \code{curated_data} element
@@ -60,6 +61,9 @@
 #' Each channel is assessed independently using its [anomalyControl()] settings:
 #'
 #' \describe{
+#'   \item{Physical limits}{The optional \code{valid.range} gives inclusive lower and upper limits.
+#'     Observed readings outside those limits, including infinite readings, are flagged and masked
+#'     before the rate and stall tests. They are never interpolated. Existing missing values are ignored.}
 #'   \item{Abrupt changes}{Sample-to-sample changes exceeding the resolution gate and
 #'     \code{rate.threshold} are grouped when separated by no more than \code{outlier.window} minutes,
 #'     using the nominal sampling frequency. A group of exactly two flagged changes is treated as an
@@ -104,16 +108,17 @@
 #' copies, ordered by timestamp, so later edits to them cannot change the input.
 #'
 #' With \code{apply = TRUE}, each checked, non-empty deployment receives a history entry recording the
-#' screened channels, detector count, application mode and interpolation setting. The full channel controls
-#' and a sample-level anomaly mask are not stored in that entry. No deployment-exclusion log is written.
+#' screened channels, detector count, application mode and interpolation setting. Configured physical
+#' limits and their per-channel violation counts are also recorded. The full channel controls and a
+#' sample-level anomaly mask are not stored in that entry. No deployment-exclusion log is written.
 #'
 #' ## Diagnostic report
 #'
 #' The overview lists findings by deployment and channel, ordered by severity and affected duration.
-#' Detail pages are drawn for deployments with stall or malfunction blocks, and include all anomalous
-#' channels in those deployments. Deployments with isolated spikes only appear in the overview.
-#' Traces and markers show the original readings and proposed treatment, not a verification of the
-#' repaired signal.
+#' Detail pages are drawn for deployments with stall or malfunction blocks or physical range violations,
+#' and include all anomalous channels in those deployments. Deployments with isolated spikes only appear in the overview.
+#' Traces and markers show the original readings and proposed treatment, with long traces and removed
+#' readings decimated for display.
 #'
 #' @return A list with two elements:
 #' \describe{
@@ -127,9 +132,10 @@
 #'     \code{message}.}
 #' }
 #'
-#' In \code{issues}, \code{severity} is \code{"warning"} for sustained anomalies and \code{"info"}
+#' In \code{issues}, \code{severity} is \code{"warning"} for sustained anomalies or range violations and \code{"info"}
 #' for isolated spikes only; these labels do not themselves issue R warnings. \code{n_corrected} counts
-#' selected spike samples and initially flagged block samples, including in report-only runs. It
+#' selected spike samples, initially flagged block samples and out-of-range readings, including in report-only runs.
+#' Physical range violations are counted separately in the issue message. The count
 #' excludes additional missing-gap cleanup and does not confirm successful interpolation.
 #' \code{spikes} counts isolated-spike groups and \code{blocks} counts contiguous flagged block runs.
 #' \code{pct_affected} estimates affected duration relative to the full recording span; it is not the
@@ -210,6 +216,7 @@ checkSensorQuality <- function(data,
   sensors <- stats::setNames(lapply(names(sensors), function(nm)
     .as_control(sensors[[nm]], anomalyControl, "nautilus_anomaly", paste0("sensors$", nm))), names(sensors))
   channels <- names(sensors)
+  valid_ranges <- Filter(Negate(is.null), lapply(sensors, `[[`, "valid.range"))
 
   r <- .resolveInput(data, id.col = id.col)
   if (r$n == 0) return(list(curated_data = if (return.data) list() else NULL, issues = .emptyQualityIssues()))
@@ -256,11 +263,14 @@ checkSensorQuality <- function(data,
 
     # detect per channel; collect an issue row + (when plotting) a panel; write the repair only if apply
     tag_issues <- .emptyQualityIssues(); panels <- list()
+    ranges_checked <- valid_ranges[intersect(names(valid_ranges), names(x))]
+    range_counts <- stats::setNames(integer(length(ranges_checked)), names(ranges_checked))
     for (ch in channels) {
       if (!(ch %in% names(x))) { if (lvl >= 2L) .log_detail(lvl, sprintf("%s: absent (skipped)", ch)); next }
       fill <- interpolate && !ch %in% .oxygenChannels()
       res <- if (ch %in% .oxygenChannels()) .detectOxygenAnomalies(x, ch, datetime.col, sensors[[ch]]) else
         .detectChannelAnomalies(x, ch, datetime.col, sensors[[ch]], fill)
+      if (ch %in% names(ranges_checked)) range_counts[ch] <- length(res$range_indices)
       if (res$anomalies) {
         tag_issues <- rbind(tag_issues, .qualityIssue(id, ch, res, fill))
         if (make_plots) panels[[length(panels) + 1L]] <- .qualityChannelPanel(x, ch, datetime.col, res)
@@ -276,7 +286,7 @@ checkSensorQuality <- function(data,
 
     if (make_plots) {
       summary_records[[i]] <- .qualitySummaryRecord(id, channels, tag_issues)
-      if (any(tag_issues$severity == "warning"))                          # detail page: block/stall tags only
+      if (any(tag_issues$severity == "warning"))                          # detail page: warning-level findings
         payloads[[length(payloads) + 1L]] <- list(id = id, summary = .qualityVerdict(tag_issues), panels = panels)
     }
 
@@ -284,9 +294,15 @@ checkSensorQuality <- function(data,
     if (apply) {
       for (a in names(keep_attrs)) attr(x, a) <- keep_attrs[[a]]
       meta <- .getMeta(x)
-      if (!is.null(meta)) x <- .restoreMeta(x, .appendProcessing(meta, "checkSensorQuality",
-                                          channels = paste(channels, collapse = ","),
-                                          n_anomalies = sum(tag_issues$n_corrected), applied = apply, interpolate = interpolate))
+      if (!is.null(meta)) {
+        history <- list(channels = paste(channels, collapse = ","), n_anomalies = sum(tag_issues$n_corrected),
+                        applied = apply, interpolate = interpolate)
+        if (length(ranges_checked)) {
+          history$valid_ranges <- ranges_checked
+          history$n_out_of_range <- range_counts
+        }
+        x <- .restoreMeta(x, do.call(.appendProcessing, c(list(meta = meta, step = "checkSensorQuality"), history)))
+      }
     }
 
     saved[i] <- list(.saveOutput(x, id, output.dir = output.dir, output.suffix = output.suffix, compress = compress))
@@ -297,7 +313,7 @@ checkSensorQuality <- function(data,
         n_tot <- sum(tag_issues$n_corrected); nw <- sum(tag_issues$severity == "warning")
         .log_skip(lvl, id, "  ", .formatNumber(n_tot), " anomal", if (n_tot == 1) "y" else "ies",
                   if (apply) " corrected" else " detected",
-                  if (nw) sprintf("  %s %d block channel%s", cli::symbol$bullet, nw, if (nw != 1) "s" else "") else "")
+                  if (nw) sprintf("  %s %d channel%s with warnings", cli::symbol$bullet, nw, if (nw != 1) "s" else "") else "")
       } else .log_ok(lvl, id, "  no anomalies")
     } else if (lvl >= 2L) {
       .log_ok(lvl, if (any_anom && apply) "repaired" else if (any_anom) "flagged (report only)" else "clean")

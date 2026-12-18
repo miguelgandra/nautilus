@@ -170,8 +170,8 @@ fraction of samples (\code{> saturation.warning}, escalating to an error above \
 the signal is clipping against the sensor's dynamic-range rail,
 so the true values beyond it are lost. Typically a mis-set measurement range or an over-driven (e.g.
 mis-scaled) channel. Like every check here it covers the accelerometer, gyroscope and magnetometer
-only - depth and temperature are screened for physical-range faults by \code{\link[=checkSensorQuality]{checkSensorQuality()}}
-instead, which is the right place for them (a depth channel resting at the surface is not clipping).
+only. Use \code{\link[=checkSensorQuality]{checkSensorQuality()}} with configured \code{valid.range} limits to screen depth and temperature
+for physical-range faults (a depth channel resting at the surface is not clipping).
 (metric: the clipped fraction.)
 
 \strong{mag.plausibility} (warning). The geomagnetic field magnitude \code{|B|} is orientation-invariant,

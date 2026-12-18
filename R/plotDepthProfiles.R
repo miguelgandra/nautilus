@@ -23,6 +23,7 @@
 #'   data.frame, or a list of them (see [processTagData()]).
 #' @param color.by Character. Name of the column mapped to colour. Default `"temp"`.
 #'   A constant channel uses a uniform trace without a colour bar.
+#'   Only finite colour readings paired with finite depth contribute to binning and the colour scale.
 #'   Use `"oxygen"` for dissolved oxygen concentration or `"oxygen_sat"` for percent air saturation.
 #'   Sparse oxygen readings appear as coloured points, with the surrounding depth trace in a neutral
 #'   colour when `geom` includes a line.
@@ -53,7 +54,8 @@
 #' @param plot.file Character. Path to a multi-page PDF to draw into (one page per grid of deployments).
 #'   Independent of `plot`: set either or both. The function manages the device itself. Default `NULL`.
 #' @param ncols,nrows Integer. Grid columns / rows per page. If `NULL` (default) both are chosen
-#'   automatically (up to 2 columns and 5 rows per page).
+#'   automatically (up to 2 columns and 5 rows per page). A shared legend is allocated its own footer
+#'   without reducing the number of deployment panels.
 #' @param theme A [plotTheme()] object, or a list of overrides, controlling the visual style: text
 #'   scaling (`cex`), font family, the ink / axis colours of the panel chrome, and the `sequential` ramp
 #'   used for `color.by` when `color.pal` is `NULL`.
@@ -169,15 +171,19 @@ plotDepthProfiles <- function(data,
     # whole figure (the omission is counted and reported below)
     if (length(setdiff(c(datetime.col, depth.col), names(tag)))) { n_no_depth <- n_no_depth + 1L; next }
     meta <- .getMeta(tag)
-    d <- .downsampleForPlot(tag, id.col, datetime.col, downsample)
+    d <- .downsampleForPlot(tag, id.col, datetime.col, downsample, depth.col, color.by)
     if (nrow(d) == 0) next
     lon <- meta$deployment$lon %||% NA_real_
     lat <- meta$deployment$lat %||% NA_real_
-    has_color <- color.by %in% names(d) && any(!is.na(d[[color.by]]))
+    valid_color <- is.numeric(d[[color.by]]) && any(is.finite(d[[color.by]]) & is.finite(d[[depth.col]]))
+    panel_range <- if (valid_color) range(d[[color.by]][is.finite(d[[depth.col]])], finite = TRUE) else NULL
+    has_color <- !is.null(panel_range)
+    max_depth <- max(0, d[[depth.col]], na.rm = TRUE)
     if (!has_color) n_no_color <- n_no_color + 1L
     if (!all(is.finite(c(lon, lat)))) n_no_coord <- n_no_coord + 1L
     deployments[[length(deployments) + 1L]] <-
       list(id = meta$id %||% src$ids[i], coords = c(lon = lon, lat = lat), data = d, has_color = has_color,
+           color.range = panel_range, max.depth = max_depth,
            events = .eventsForDeployment(events, meta$id %||% src$ids[i]), event.palette = event.palette,
            time.range = if (!is.null(events)) range(tag[[datetime.col]], na.rm = TRUE) else NULL)
   }
@@ -193,15 +199,15 @@ plotDepthProfiles <- function(data,
   # shared colour range across all panels (when requested and any panel has colour data)
   color_range <- NULL
   if (same.color.scale) {
-    rng <- unlist(lapply(deployments, function(d) if (d$has_color) range(d$data[[color.by]], na.rm = TRUE) else NULL))
-    if (length(rng)) color_range <- range(rng, na.rm = TRUE)
+    rng <- unlist(lapply(deployments, `[[`, "color.range"))
+    if (length(rng)) color_range <- range(rng)
   }
   use_shared_legend <- same.color.scale && !is.null(color_range) && all(is.finite(color_range)) && diff(color_range) > 0
 
   # shared depth axis (deepest deployment), when requested
   depth_ylim_global <- NULL
   if (same.depth.scale)
-    depth_ylim_global <- .depthYlim(max(vapply(deployments, function(d) max(d$data[[depth.col]], na.rm = TRUE), numeric(1)), na.rm = TRUE))
+    depth_ylim_global <- .depthYlim(max(vapply(deployments, `[[`, numeric(1), "max.depth")))
 
   # Default palette: the theme's continuous ramp, re-weighted so that more colour resolution is devoted
   # to the upper range (the last 30% of the ramp is stretched 3:2 against the rest). That weighting is
@@ -224,7 +230,7 @@ plotDepthProfiles <- function(data,
   # Draw (to the caller's device and/or a multi-page PDF, via the shared helper)#
   ##############################################################################
 
-  shared_slot <- use_shared_legend && !is.na(lay$legend_cell)             # one horizontal legend in the last cell
+  shared_slot <- use_shared_legend && !is.na(lay$legend_cell)             # one horizontal legend per page
   # the diel key rides in the shared legend cell, but only when shading was actually drawn somewhere
   any_shaded  <- shade.diel && any(vapply(deployments, function(d) all(is.finite(d$coords)), logical(1)))
   draw <- function(to.file = FALSE, unicode = TRUE) {
@@ -233,16 +239,15 @@ plotDepthProfiles <- function(data,
       graphics::layout(lay$matrix, widths = lay$widths, heights = lay$heights)
       for (k in pg) {
         dep <- deployments[[k]]
-        depth_ylim <- if (same.depth.scale) depth_ylim_global else .depthYlim(max(dep$data[[depth.col]], na.rm = TRUE))
-        panel_range <- if (same.color.scale) color_range else if (dep$has_color) range(dep$data[[color.by]], na.rm = TRUE) else NULL
+        depth_ylim <- if (same.depth.scale) depth_ylim_global else .depthYlim(dep$max.depth)
+        panel_range <- if (same.color.scale) color_range else dep$color.range
         .drawDepthPanel(dep, color.by, depth.col, datetime.col, color.pal, panel_range, depth_ylim,
                         shade.diel = shade.diel, geom = geom, point.size = point.size, lwd = lwd, cex = cex,
                         panel.legend = !shared_slot, color.label = color.label, theme = theme)
       }
-      # fill empty PANEL cells; the reserved last cell then receives the shared colour legend + diel key
+      # Fill empty panel cells before drawing the shared footer (one figure spanning all columns).
       for (b in seq_len(lay$capacity - length(pg))) graphics::plot.new()
       if (shared_slot) .drawLegendCell(color.pal, color_range, color.label, cex, show.diel = any_shaded, theme = theme)
-      else for (b in seq_len(lay$per_page - lay$capacity)) graphics::plot.new()   # (0 when no cell was reserved)
     }
   }
 
@@ -257,7 +262,7 @@ plotDepthProfiles <- function(data,
     .log_summary(lvl)
     if (n_no_depth > 0) .log_skip(lvl, sprintf("no depth channel (no panel drawn): %d deployment%s",
                                                 n_no_depth, if (n_no_depth != 1) "s" else ""))
-    if (n_no_color > 0) .log_detail(lvl, sprintf("no '%s' data (plotted unmapped): %d/%d", color.by, n_no_color, length(deployments)))
+    if (n_no_color > 0) .log_detail(lvl, sprintf("no '%s' data paired with depth (plotted unmapped): %d/%d", color.by, n_no_color, length(deployments)))
     if (shade.diel && n_no_coord > 0) .log_detail(lvl, sprintf("no coordinates (diel shading skipped): %d/%d", n_no_coord, length(deployments)))
     .log_done(lvl, length(deployments), " depth profile", if (length(deployments) != 1) "s", " plotted")
     if (!is.null(plot.file)) .log_arrow(lvl, "plots: ", plot.file)

@@ -831,13 +831,21 @@
 # Per-channel detection engine (internal) ######################################
 ################################################################################
 
+#' Indices of observed readings outside the configured physical limits
+#' @keywords internal
+#' @noRd
+.sensorRangeViolations <- function(v, limits) {
+  if (is.null(limits)) return(integer(0))
+  which(!is.na(v) & (!is.finite(v) | v < limits[1L] | v > limits[2L]))
+}
+
 #' Detect anomalies in one channel and return a repair PLAN, WITHOUT touching `dt`.
 #'
 #' The exact detection + repair algorithm runs on a working copy of the channel vector; the function
 #' returns the repaired vector plus the flagged / interpolated / block indices and counts. The driver
 #' writes the repaired vector back only when `apply = TRUE`, so a report-only run leaves the data
-#' untouched. `severity` is `"warning"` when a malfunction/stall block was found (a sustained failure) and
-#' `"info"` when only isolated spikes were.
+#' untouched. `severity` is `"warning"` for a malfunction/stall block or a physical range violation,
+#' and `"info"` when only isolated spikes were found.
 #' @keywords internal
 #' @noRd
 .detectChannelAnomalies <- function(dt, sensor.col, datetime.col, ctrl, interpolate) {
@@ -848,6 +856,10 @@
 
   times <- dt[[datetime.col]]
   v <- dt[[sensor.col]]                              # WORKING COPY - the algorithm mutates this, never dt
+  range_indices <- .sensorRangeViolations(v, ctrl$valid.range)
+  # Mask impossible readings before checking changes or stalls so valid neighbours are not flagged
+  # for jumping to/from an invalid value, and interpolation never uses one as an endpoint.
+  if (length(range_indices)) v[range_indices] <- NA
 
   time_diffs <- round(as.numeric(diff(times), units = "secs"), 6)
   nominal_interval <- stats::median(time_diffs, na.rm = TRUE)
@@ -878,7 +890,8 @@
   stall_threshold_samples <- sampling_freq * 60 * stall.threshold
   stall_indices <- c()
   rle_sensor <- rle(v)
-  stall_periods <- rle_sensor$lengths >= stall_threshold_samples & (rle_sensor$values > 0)
+  stall_periods <- !is.na(rle_sensor$values) & is.finite(stall_threshold_samples) &
+    rle_sensor$lengths >= stall_threshold_samples & (rle_sensor$values > 0)
   if (any(stall_periods)) {
     rle_indices <- cumsum(rle_sensor$lengths)
     start_indices <- rle_indices[stall_periods] - rle_sensor$lengths[stall_periods] + 1
@@ -915,26 +928,49 @@
         duration <- difftime(max(times[group]), min(times[group]), units = "secs")
         malfunction_duration <- malfunction_duration + as.numeric(duration)
         if (!interpolate) {
-          isolated_flags <- which(.findIsolated(v))
+          isolated_flags <- which(.findIsolated(v, ignore = range_indices))
           if (length(isolated_flags) > 0) { flagged_outliers <- c(flagged_outliers, isolated_flags); v[isolated_flags] <- NA }
         }
       }
     }
     if (interpolate && malfunction_blocks_count > 0) {
-      isolated_flags <- which(.findIsolated(v))
+      isolated_flags <- which(.findIsolated(v, ignore = range_indices))
       if (length(isolated_flags) > 0) { flagged_outliers <- c(flagged_outliers, isolated_flags); v[isolated_flags] <- NA }
     }
     n_corr <- isolated_outliers_count + malfunction_blocks_count
-    affected_secs <- malfunction_duration + (if (sampling_freq > 0) isolated_outliers_count / sampling_freq else 0)
-    span_secs <- as.numeric(difftime(max(times), min(times), units = "secs"))
-    pct_affected <- if (is.finite(span_secs) && span_secs > 0) 100 * affected_secs / span_secs else 0
+    affected_secs <- malfunction_duration + (if (is.finite(sampling_freq) && sampling_freq > 0) isolated_outliers_count / sampling_freq else 0)
   }
 
-  severity <- if (malfunction_blocks_count > 0) "warning" else if (isolated_outliers_count > 0) "info" else NA_character_
+  if (length(range_indices)) {
+    n_corr <- n_corr + length(range_indices)
+    flagged_outliers <- c(flagged_outliers, range_indices)
+    anomalies <- TRUE
+    # Existing malfunction durations cover the time between the first and last flagged samples of
+    # each block, so do not add range-violation durations that fall inside those spans again.
+    range_samples <- length(range_indices)
+    if (malfunction_blocks_count > 0) {
+      groups <- outlier_groups[lengths(outlier_groups) != 2L]
+      starts <- vapply(groups, function(g) g[1L], numeric(1))
+      ends <- vapply(groups, function(g) g[length(g)], numeric(1))
+      block <- findInterval(range_indices, starts)
+      covered <- block > 0L
+      covered[covered] <- range_indices[covered] <= ends[block[covered]]
+      range_samples <- sum(!covered)
+    }
+    if (is.finite(nominal_interval) && nominal_interval > 0)
+      affected_secs <- affected_secs + range_samples * nominal_interval
+  }
+  if (anomalies) {
+    span_secs <- as.numeric(difftime(max(times), min(times), units = "secs"))
+    if (length(range_indices) && is.finite(span_secs)) affected_secs <- min(affected_secs, span_secs)
+    pct_affected <- if (is.finite(span_secs) && span_secs > 0) 100 * affected_secs / span_secs else 0
+  }
+  severity <- if (malfunction_blocks_count > 0 || length(range_indices)) "warning" else if (isolated_outliers_count > 0) "info" else NA_character_
   list(anomalies = anomalies, n_corr = n_corr, affected_secs = affected_secs, pct_affected = pct_affected,
        spikes = isolated_outliers_count, block_values = malfunction_blocks_count, severity = severity,
        sampling_freq = sampling_freq, flagged_outliers = sort(unique(flagged_outliers)),
        interpolated_outliers = sort(unique(interpolated_outliers)), block_indices = sort(unique(block_indices)),
+       range_indices = range_indices, valid_range = ctrl$valid.range,
        repaired = v)
 }
 
@@ -943,11 +979,16 @@
 #' @noRd
 .detectOxygenAnomalies <- function(dt, channel, datetime.col, control) {
   v <- dt[[channel]]
-  invalid <- which(!is.na(v) & (!is.finite(v) | v < 0))
-  observed <- which(is.finite(v) & v >= 0)
+  range_indices <- .sensorRangeViolations(v, control$valid.range)
+  invalid <- sort(unique(c(which(!is.na(v) & (!is.finite(v) | v < 0)), range_indices)))
+  observed_all <- which(is.finite(v) & v >= 0)
+  elapsed_all <- diff(as.numeric(dt[[datetime.col]][observed_all]))
+  interval <- if (any(elapsed_all > 0)) stats::median(elapsed_all[elapsed_all > 0]) else NA_real_
+  kept <- which(!observed_all %in% range_indices)
+  observed <- observed_all[kept]
   elapsed <- diff(as.numeric(dt[[datetime.col]][observed]))
-  interval <- if (any(elapsed > 0)) stats::median(elapsed[elapsed > 0]) else NA_real_
-  runs <- split(observed, cumsum(c(0L, elapsed <= 0 | elapsed > 1.5 * interval))[seq_along(observed)])
+  # A rejected observation breaks the optode run even when the remaining time gap is short.
+  runs <- split(observed, cumsum(c(0L, diff(kept) > 1L | elapsed <= 0 | elapsed > 1.5 * interval))[seq_along(observed)])
   runs <- Filter(function(i) length(i) >= 3L, runs)
   scans <- lapply(runs, function(i) .detectChannelAnomalies(dt[i], channel, datetime.col, control, FALSE))
   map <- function(field) as.integer(unlist(Map(function(i, r) i[r[[field]]], runs, scans), use.names = FALSE))
@@ -957,12 +998,14 @@
   if (is.finite(interval)) seconds <- seconds + length(invalid) * interval
   span <- diff(range(as.numeric(dt[[datetime.col]])))
   v[flagged] <- NA_real_
+  if (length(range_indices) && is.finite(span)) seconds <- min(seconds, span)
+  pct_affected <- if (is.finite(span) && span > 0) 100 * seconds / span else 0
   list(anomalies = length(flagged) > 0L, n_corr = length(flagged), affected_secs = seconds,
-       pct_affected = if (is.finite(span) && span > 0) 100 * seconds / span else 0,
-       spikes = length(setdiff(flagged, blocks)), block_values = length(blocks),
-       severity = if (length(blocks)) "warning" else if (length(flagged)) "info" else NA_character_,
+       pct_affected = pct_affected,
+       spikes = length(setdiff(flagged, c(blocks, range_indices))), block_values = length(blocks),
+       severity = if (length(blocks) || length(range_indices)) "warning" else if (length(flagged)) "info" else NA_character_,
        sampling_freq = 1 / interval, flagged_outliers = flagged, interpolated_outliers = integer(0),
-       block_indices = blocks, repaired = v)
+       block_indices = blocks, range_indices = range_indices, valid_range = control$valid.range, repaired = v)
 }
 
 #' One detailed-verbose line for a channel's outcome.
@@ -970,8 +1013,9 @@
 #' @noRd
 .qualityChannelLine <- function(ch, res) {
   if (!res$anomalies) return(sprintf("%s: clean", ch))
-  sprintf("%s: %s anomal%s \u00b7 %s (%.1f%%)", ch, .formatNumber(res$n_corr),
-          if (res$n_corr == 1) "y" else "ies", .formatDuration(res$affected_secs), res$pct_affected)
+  detail <- if (length(res$range_indices)) sprintf(" \u00b7 %s out of range", .formatNumber(length(res$range_indices))) else ""
+  sprintf("%s: %s anomal%s \u00b7 %s (%.1f%%)%s", ch, .formatNumber(res$n_corr),
+          if (res$n_corr == 1) "y" else "ies", .formatDuration(res$affected_secs), res$pct_affected, detail)
 }
 
 #' Display label for a channel (title-cased, separators to spaces), e.g. "depth" -> "Depth".
@@ -1003,9 +1047,13 @@
 #' @noRd
 .qualityIssue <- function(id, ch, res, interpolate) {
   n_blocks <- length(.contiguousRuns(res$block_indices))
+  n_range <- length(res$range_indices)
   parts <- c(if (res$spikes > 0) sprintf("%d isolated spike%s", res$spikes, if (res$spikes != 1) "s" else ""),
-             if (n_blocks > 0) sprintf("%d malfunction/stall block%s", n_blocks, if (n_blocks != 1) "s" else ""))
+             if (n_blocks > 0) sprintf("%d malfunction/stall block%s", n_blocks, if (n_blocks != 1) "s" else ""),
+             if (n_range > 0) sprintf("%d out-of-range reading%s (valid range [%s, %s])", n_range,
+                                     if (n_range != 1) "s" else "", res$valid_range[1L], res$valid_range[2L]))
   treat <- if (interpolate && res$spikes > 0 && n_blocks == 0) "interpolated" else "removed"
+  if (interpolate && res$spikes > 0 && n_range > 0) treat <- "spikes interpolated where possible; other flagged readings removed"
   data.frame(id = id, channel = ch, severity = res$severity,
              n_corrected = as.integer(res$n_corr), spikes = as.integer(res$spikes), blocks = as.integer(n_blocks),
              pct_affected = round(res$pct_affected, 3),
@@ -1036,7 +1084,7 @@
   list(id = id, per_ch = per_ch, worst = worst, verdict = .qualityVerdict(iss))
 }
 
-#' Build the small draw payload for one flagged channel: a decimated trace plus the removed-spike /
+#' Build the small draw payload for one flagged channel: a decimated trace plus the removed-reading /
 #' interpolated points (at their original values) and the malfunction/stall block spans (kept tiny so
 #' the report can be drawn after the main loop). Built from the ORIGINAL channel (detection never mutates).
 #' @keywords internal
@@ -1046,13 +1094,15 @@
   tr <- .decimateForPlot(times, v, 3000L)
   interp_idx  <- res$interpolated_outliers
   block_idx   <- res$block_indices
-  removed_idx <- setdiff(res$flagged_outliers, c(block_idx, interp_idx))   # isolated removed spikes only
+  removed_idx <- setdiff(res$flagged_outliers, c(block_idx, interp_idx))
+  # Range violations may span millions of observations; keep their plotted envelope and full count.
+  removed <- .decimateForPlot(times[removed_idx], v[removed_idx], 3000L)
   spans <- lapply(.contiguousRuns(block_idx), function(g) c(times[g[1]], times[g[length(g)]]))
   list(check = "quality", ch = ch, sev = res$severity, is_depth = grepl("depth", ch, ignore.case = TRUE),
        tz = if (is.null(tz) || !nzchar(tz)) "UTC" else tz, trace = tr,
-       removed = list(t = times[removed_idx], y = v[removed_idx]),
+       removed = list(t = removed$x, y = removed$y),
        interp  = list(t = times[interp_idx],  y = v[interp_idx]),
-       spans = spans, pct = res$pct_affected, n = res$n_corr,
+       spans = spans, pct = res$pct_affected, n = res$n_corr, n_range = length(res$range_indices),
        label = .sensorLabel(ch))
 }
 
@@ -1061,7 +1111,7 @@
 ################################################################################
 
 #' Overview summary page: one row per tag (worst-first), a per-channel cell showing the anomaly count
-#' (amber = a stall/malfunction block, grey = spikes only, dot = clean), and a plain-language verdict.
+#' (amber = a stall/malfunction block or range violation, grey = spikes only, dot = clean), and a plain-language verdict.
 #' Mirrors the checkSensorIntegrity run-summary page.
 #' @keywords internal
 #' @noRd
@@ -1085,10 +1135,10 @@
     graphics::par(mar = c(1.5, 0.6, 1, 0.6)); graphics::plot.new(); graphics::plot.window(c(0, 1), c(0, 1))
     graphics::text(0, 0.985, "checkSensorQuality  -  run summary", adj = c(0, 1), font = 2, cex = 1.4)
     graphics::text(1, 0.985, format(Sys.time(), "%Y-%m-%d %H:%M"), adj = c(1, 1), cex = 0.75, col = "grey40")
-    graphics::text(0, 0.93, sprintf("%d tags  |  %d with anomalies   %d with a stall/malfunction block   (%s)",
+    graphics::text(0, 0.93, sprintf("%d tags  |  %d with anomalies   %d with blocks or range violations   (%s)",
                                     stats$n, stats$n_flagged, stats$n_warn, if (stats$apply) "repaired" else "report only"),
                    adj = c(0, 1), cex = 0.95)
-    graphics::text(0, 0.90, "sorted worst-first  -  cell = anomaly count (amber = a block/stall, grey = spikes only, dot = clean)",
+    graphics::text(0, 0.90, "sorted worst-first  -  cell = anomaly count (amber = block/stall or range violation, grey = spikes only, dot = clean)",
                    adj = c(0, 1), cex = 0.72, col = "grey45")
     hcy <- 0.855
     graphics::rect(0, hcy - 0.014, 1, hcy + 0.014, col = "grey90", border = NA)
@@ -1127,7 +1177,7 @@
   invisible(NULL)
 }
 
-#' One annotated-trace panel: the (decimated) sensor series with removed spikes (red), interpolated
+#' One annotated-trace panel: the (decimated) sensor series with removed readings (red), interpolated
 #' values (cyan) and stall/malfunction blocks (shaded red spans), a status border and an interpretation note.
 #' @keywords internal
 #' @noRd
@@ -1135,12 +1185,13 @@
   st <- .isevStatus(pan$sev, uni)
   op <- graphics::par(mar = c(4.4, 4.4, 2.6, 1)); on.exit(graphics::par(op), add = TRUE)
   tr <- pan$trace; tp <- as.POSIXct(tr$x, origin = "1970-01-01", tz = pan$tz)
-  ylim <- range(c(tr$y, pan$removed$y, pan$interp$y), na.rm = TRUE)
-  if (!all(is.finite(ylim))) ylim <- c(0, 1)
+  values <- c(tr$y, pan$removed$y, pan$interp$y)
+  ylim <- if (any(is.finite(values))) range(values, finite = TRUE) else c(0, 1)
   if (pan$is_depth) ylim <- rev(ylim)                                    # depth: surface at the top
   plot(tp, tr$y, type = "n", axes = FALSE, xlab = "", ylab = pan$label, ylim = ylim,
        main = paste0(st$pre, pan$label, sprintf(" - %s anomal%s (%.1f%% affected)",
-                     .formatNumber(pan$n), if (pan$n == 1) "y" else "ies", pan$pct)),
+                     .formatNumber(pan$n), if (pan$n == 1) "y" else "ies", pan$pct),
+                     if (pan$n_range > 0) sprintf(" [%s out of range]", .formatNumber(pan$n_range))),
        cex.main = 0.92, cex.lab = 0.9)
   usr <- graphics::par("usr")
   for (sp in pan$spans) graphics::rect(sp[1], usr[3], sp[2], usr[4], col = "#e4181820", border = NA)   # block spans
@@ -1151,10 +1202,10 @@
   graphics::axis(2, cex.axis = 0.8, las = 1); graphics::box()
   leg <- character(0); lcol <- character(0)
   if (length(pan$spans))     { leg <- c(leg, "stall / malfunction block"); lcol <- c(lcol, "#e41818") }
-  if (length(pan$removed$t)) { leg <- c(leg, "removed spike");             lcol <- c(lcol, "red3") }
+  if (length(pan$removed$t)) { leg <- c(leg, "removed reading");           lcol <- c(lcol, "red3") }
   if (length(pan$interp$t))  { leg <- c(leg, "interpolated");              lcol <- c(lcol, "cyan3") }
   if (length(leg)) graphics::legend("topright", legend = leg, col = lcol, pch = 15, bty = "n", cex = 0.72)
-  .panelHint("Sensor trace with detected anomalies: red = removed spikes, cyan = interpolated, shaded spans = sustained sensor failures (stalls / malfunction blocks).")
+  .panelHint("Sensor trace with detected anomalies: red = removed readings, cyan = interpolated, shaded spans = sustained sensor failures (stalls / malfunction blocks).")
   if (!is.na(st$col)) graphics::box(col = st$col, lwd = 2)
 }
 
@@ -1163,10 +1214,13 @@
 ################################################################################
 
 #' Logical mask of "islands": non-NA runs surrounded by NA on both sides (leading/trailing NAs ignored).
+#' Range-masked readings are ignored so a new range check cannot create artificial missing-gap islands.
 #' @keywords internal
 #' @noRd
-.findIsolated <- function(vec) {
-  rle_na <- rle(is.na(vec))
+.findIsolated <- function(vec, ignore = integer(0)) {
+  missing <- is.na(vec)
+  missing[ignore] <- FALSE
+  rle_na <- rle(missing)
   island_positions <- which(!rle_na$values &
     c(FALSE, rle_na$values[-length(rle_na$values)]) &
     c(rle_na$values[-1], FALSE))
@@ -1176,6 +1230,7 @@
     starts <- ends - rle_na$lengths + 1L
     for (pos in island_positions) is_island[starts[pos]:ends[pos]] <- TRUE
   }
+  is_island[ignore] <- FALSE
   is_island
 }
 

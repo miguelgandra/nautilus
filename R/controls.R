@@ -224,29 +224,39 @@ integrityControl <- function(duplication.error        = 0.999,
 #' @param stall.threshold Minimum duration of identical, strictly positive readings flagged as a stall,
 #'   in minutes (default \code{5}), evaluated using the nominal sampling frequency. Zero and negative
 #'   constant readings are not flagged. Raise it for channels that legitimately remain constant.
+#' @param valid.range Optional numeric vector of two increasing, inclusive limits in the channel's
+#'   units. Values outside the limits (and infinite readings) are flagged independently of their
+#'   rate of change and replaced with `NA` when repairs are applied, even when interpolation is enabled.
+#'   Use `-Inf` or `Inf` for an unbounded end. Default `NULL` disables this check.
 #' @return A validated `nautilus_anomaly` object, for one entry of [checkSensorQuality()]'s `sensors`
 #'   argument.
 #' @seealso [checkSensorQuality()]
 #' @examples
 #' anomalyControl(rate.threshold = 7, sensor.resolution = 0.5, sensor.accuracy.percent = 1)
+#' anomalyControl(rate.threshold = 1, sensor.resolution = 0.05, valid.range = c(-5, 40))
 #' @export
 anomalyControl <- function(rate.threshold,
                            sensor.resolution,
                            sensor.accuracy.fixed = NULL,
                            sensor.accuracy.percent = NULL,
                            outlier.window = 5,
-                           stall.threshold = 5) {
+                           stall.threshold = 5,
+                           valid.range = NULL) {
   .assert_number(rate.threshold, "rate.threshold", min = 0)
   .assert_number(sensor.resolution, "sensor.resolution", min = 0)
   .assert_number(outlier.window, "outlier.window", min = 0)
   .assert_number(stall.threshold, "stall.threshold", min = 0)
+  if (!is.null(valid.range) &&
+      (!is.numeric(valid.range) || is.complex(valid.range) || !is.null(dim(valid.range)) ||
+       length(valid.range) != 2L || anyNA(valid.range) || valid.range[1L] >= valid.range[2L]))
+    .abort("{.arg valid.range} must be a numeric vector of two increasing limits, or {.code NULL}.")
   if (!is.null(sensor.accuracy.fixed) && !is.null(sensor.accuracy.percent))
     .abort("Provide only one of {.arg sensor.accuracy.fixed} or {.arg sensor.accuracy.percent}, not both.")
   if (!is.null(sensor.accuracy.fixed))   .assert_number(sensor.accuracy.fixed, "sensor.accuracy.fixed", min = 0)
   if (!is.null(sensor.accuracy.percent)) .assert_number(sensor.accuracy.percent, "sensor.accuracy.percent", min = 0, max = 100)
   structure(list(rate.threshold = rate.threshold, sensor.resolution = sensor.resolution,
                  sensor.accuracy.fixed = sensor.accuracy.fixed, sensor.accuracy.percent = sensor.accuracy.percent,
-                 outlier.window = outlier.window, stall.threshold = stall.threshold),
+                 outlier.window = outlier.window, stall.threshold = stall.threshold, valid.range = valid.range),
             class = "nautilus_anomaly")
 }
 

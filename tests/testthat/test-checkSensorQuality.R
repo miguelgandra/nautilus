@@ -119,6 +119,100 @@ test_that("severity: an isolated spike is info; a stall (long constant run) is a
   expect_equal(iss$severity, "warning"); expect_gt(iss$blocks, 0L)
 })
 
+test_that("configurable physical limits catch sustained invalid temperature at 100 Hz", {
+  # Alternating negative readings can be inside the rate detector's resolution gate and do not
+  # qualify as positive stalls. Temperature limits must be tested independently of both checks.
+  vals <- c(rep(20, 20), -50.4, -51.2, 20, 20, 153.59, Inf, -Inf, NA_real_, rep(c(-50.4, -51.2), 20))
+  d <- buildTagData(data.frame(datetime = as.POSIXct("2026-01-01", tz = "UTC") + seq_along(vals) / 100,
+                              temp = vals), id = "A01", verbose = "quiet")
+  bounds <- c(-5, 40)
+  sensors <- list(temp = anomalyControl(rate.threshold = 1, sensor.resolution = 0.05, valid.range = bounds))
+  bad <- which(!is.na(vals) & (!is.finite(vals) | vals < bounds[1] | vals > bounds[2]))
+  expected <- vals; expected[bad] <- NA_real_
+
+  report <- .run(d, sensors)
+  expect_equal(report$curated_data$A01$temp, vals)
+  expect_equal(processingHistory(report$curated_data$A01), processingHistory(d))
+  expect_equal(report$issues$n_corrected, length(bad))
+  expect_equal(report$issues$severity, "warning")
+  expect_equal(report$issues$spikes, 0L)
+  expect_equal(report$issues$blocks, 0L)
+  expect_match(report$issues$message, sprintf("%d out-of-range readings", length(bad)))
+  expect_match(report$issues$message, "[-5, 40]", fixed = TRUE)
+
+  for (fill in c(TRUE, FALSE)) {
+    repaired <- .repair(d, sensors, interpolate = fill)
+    expect_equal(repaired$curated_data$A01$temp, expected)
+    expect_equal(repaired$issues$n_corrected, length(bad))
+    meta <- getTagMetadata(repaired$curated_data$A01)
+    entry <- tail(meta$processing, 1L)[[1L]]
+    expect_equal(entry$valid_ranges$temp, bounds)
+    expect_equal(entry$n_out_of_range, c(temp = length(bad)))
+  }
+  expect_equal(d$temp, vals)
+})
+
+test_that("valid range bounds are inclusive and can be one-sided", {
+  d <- .mk(n = 8, rate_hz = 100)
+  d$temp <- c(-51, -5, -1, 0, 40, 41, NA_real_, Inf)
+  control <- function(limits) list(temp = list(rate.threshold = 1e6, sensor.resolution = 0.05,
+                                             valid.range = limits))
+  expect_equal(.repair(d, control(c(-5, 40)))$curated_data$A01$temp,
+               c(NA, -5, -1, 0, 40, NA, NA, NA))
+  expect_equal(.repair(d, control(c(-Inf, 40)))$curated_data$A01$temp,
+               c(-51, -5, -1, 0, 40, NA, NA, NA))
+  expect_equal(.repair(d, control(c(-5, Inf)))$curated_data$A01$temp,
+               c(NA, -5, -1, 0, 40, 41, NA, NA))
+
+  # With no range check, a constant negative sensor failure is handled exactly as before.
+  d$temp <- rep(-51, nrow(d))
+  no_limits <- .repair(d, control(NULL))
+  expect_equal(nrow(no_limits$issues), 0L)
+  expect_equal(no_limits$curated_data$A01$temp, d$temp)
+  expect_equal(.repair(d, control(c(-5, 40)))$curated_data$A01$temp, rep(NA_real_, nrow(d)))
+  expect_equal(.repair(d[1L], control(c(-5, 40)))$issues$n_corrected, 1L)
+})
+
+test_that("range masking leaves in-range neighbours and ordinary spike repairs intact", {
+  d <- .mk(n = 100)
+  d$temp <- rep(20, nrow(d)); d$temp[c(3, 10)] <- -51; d$temp[50] <- 35
+  sensors <- list(temp = anomalyControl(rate.threshold = 1, sensor.resolution = 0.05,
+                                       valid.range = c(-5, 40)))
+  out <- .repair(d, sensors)
+  expect_equal(out$issues$n_corrected, 3L)
+  expect_equal(out$issues$spikes, 1L)
+  expect_equal(out$curated_data$A01$temp[50], 20)
+  expect_true(all(is.na(out$curated_data$A01$temp[c(3, 10)])))
+
+  # A separate rate-detected block must not cause cleanup to discard the valid run between the
+  # two newly range-masked samples.
+  d$temp[c(50, 52)] <- 35
+  for (fill in c(TRUE, FALSE)) {
+    out <- .repair(d, sensors, interpolate = fill)
+    expect_equal(out$issues$n_corrected, 6L)
+    expect_equal(out$curated_data$A01$temp[4:9], rep(20, 6L))
+    expect_true(all(is.na(out$curated_data$A01$temp[c(3, 10, 50:53)])))
+  }
+})
+
+test_that("range violations are reported and saved through the RDS workflow", {
+  d <- .mk(n = 10)
+  d$temp <- c(rep(20, 8), -51, -50.4)
+  d <- buildTagData(d, verbose = "quiet")
+  root <- tempfile("quality_bounds_"); dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  input <- file.path(root, "A01.rds"); saveRDS(d, input)
+  output <- file.path(root, "processed"); dir.create(output)
+  pdf <- file.path(root, "quality.pdf")
+  res <- checkSensorQuality(input, sensors = list(temp = list(rate.threshold = 1, sensor.resolution = 0.05,
+                                                              valid.range = c(-5, 40))),
+                            apply = TRUE, output.dir = output, return.data = FALSE, plot.file = pdf, verbose = "quiet")
+  expect_equal(res$issues$n_corrected, 2L)
+  expect_equal(readRDS(res$curated_data)$temp, c(rep(20, 8), NA, NA))
+  expect_equal(readRDS(input)$temp, d$temp)
+  expect_gt(file.size(pdf), 0)
+})
+
 test_that("several channels are screened in one call (the multi-channel unification)", {
   d <- .mk(spike_at = 30, spike_val = 100)                           # depth spike
   d[, temp := 15 + sin(seq_len(60) / 7)]; d$temp[45] <- 60           # + a temp spike
@@ -180,6 +274,15 @@ test_that("anomalyControl validates the accuracy specs (at most one; neither is 
   # ...but the resolution is NOT optional: 0.5 was a depth quantum silently applied to every channel
   expect_error(anomalyControl(rate.threshold = 7), "sensor.resolution")
   expect_error(anomalyControl(rate.threshold = -1, sensor.resolution = 0.5), "rate.threshold")
+})
+
+test_that("anomalyControl validates optional physical range limits", {
+  ctl <- function(limits) anomalyControl(1, 0.05, valid.range = limits)
+  expect_null(ctl(NULL)$valid.range)
+  expect_equal(ctl(c(-Inf, 40))$valid.range, c(-Inf, 40))
+  expect_equal(ctl(c(-5, Inf))$valid.range, c(-5, Inf))
+  for (bad in list(1, c(0, 1, 2), c(40, -5), c(2, 2), c(NA, 2), c("0", "40"), c(Inf, Inf)))
+    expect_error(ctl(bad), "valid.range", fixed = TRUE)
 })
 
 test_that("saving (output.dir) requires apply = TRUE (a report-only save would only copy the input)", {

@@ -10,7 +10,8 @@ anomalyControl(
   sensor.accuracy.fixed = NULL,
   sensor.accuracy.percent = NULL,
   outlier.window = 5,
-  stall.threshold = 5
+  stall.threshold = 5,
+  valid.range = NULL
 )
 }
 \arguments{
@@ -39,6 +40,11 @@ glitches intermittently over a longer stretch.}
 \item{stall.threshold}{Minimum duration of identical, strictly positive readings flagged as a stall,
 in minutes (default \code{5}), evaluated using the nominal sampling frequency. Zero and negative
 constant readings are not flagged. Raise it for channels that legitimately remain constant.}
+
+\item{valid.range}{Optional numeric vector of two increasing, inclusive limits in the channel's
+units. Values outside the limits (and infinite readings) are flagged independently of their
+rate of change and replaced with \code{NA} when repairs are applied, even when interpolation is enabled.
+Use \code{-Inf} or \code{Inf} for an unbounded end. Default \code{NULL} disables this check.}
 }
 \value{
 A validated \code{nautilus_anomaly} object, for one entry of \code{\link[=checkSensorQuality]{checkSensorQuality()}}'s \code{sensors}
@@ -54,6 +60,7 @@ call, each judged on its own terms.
 }
 \examples{
 anomalyControl(rate.threshold = 7, sensor.resolution = 0.5, sensor.accuracy.percent = 1)
+anomalyControl(rate.threshold = 1, sensor.resolution = 0.05, valid.range = c(-5, 40))
 }
 \seealso{
 \code{\link[=checkSensorQuality]{checkSensorQuality()}}

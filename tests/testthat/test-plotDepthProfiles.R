@@ -2,6 +2,14 @@
 # label defaults) and argument validation are unit-tested here; a synthetic end-to-end draw to a
 # temporary PDF exercises the full path without external data or an interactive device.
 
+# Two deployments, drawn to a throwaway PDF - enough to exercise the real drawing path.
+.dpTags <- function() {
+  mk <- function(id, n = 200) data.frame(
+    ID = id, datetime = as.POSIXct("2020-01-01", tz = "UTC") + seq_len(n),
+    depth = abs(sin(seq_len(n) / 20)) * 40, temp = 15 + cos(seq_len(n) / 30) * 3)
+  list(A = mk("A"), B = mk("B"))
+}
+
 test_that(".depthProfileLayout picks sensible grids and paginates", {
   L1 <- nautilus:::.depthProfileLayout(1, NULL, NULL, legend = FALSE)
   expect_equal(c(L1$nrows, L1$ncols), c(1, 1))
@@ -21,18 +29,26 @@ test_that(".depthProfileLayout picks sensible grids and paginates", {
   expect_equal(L$per_page, 18)
   expect_length(L$pages, 3)
 
-  # a shared legend takes the LAST grid CELL (a horizontal bar), not an extra side column
+  # A shared legend spans an additional footer, leaving every panel cell available.
   Lg <- nautilus:::.depthProfileLayout(6, NULL, NULL, legend = TRUE)
-  expect_equal(ncol(Lg$matrix), Lg$ncols)              # no extra column added
+  expect_equal(ncol(Lg$matrix), Lg$ncols)
   expect_length(Lg$widths, Lg$ncols)
-  expect_equal(Lg$legend_cell, Lg$per_page)            # legend occupies the last (bottom-right) cell
-  expect_equal(Lg$capacity, Lg$per_page - 1L)          # one fewer panel slot per page
-  expect_length(Lg$pages, 1)                           # auto-grid grew (4x2) so all 6 fit on one page + legend
-  expect_equal(c(Lg$nrows, Lg$ncols), c(4, 2))
-  # a full grid with an explicit legend reserves the last cell (explicit dims respected, capacity drops)
+  expect_equal(Lg$legend_cell, 7L)
+  expect_equal(Lg$capacity, Lg$per_page)
+  expect_equal(Lg$matrix[4L, ], rep(7L, 2L))
+  expect_length(Lg$pages, 1)
+  expect_equal(c(Lg$nrows, Lg$ncols), c(3, 2))
+  expect_equal(nautilus:::.depthProfileLayout(6, 2, NULL, TRUE)$nrows, 3L)
+  expect_equal(nautilus:::.depthProfileLayout(6, NULL, 3, TRUE)$ncols, 2L)
+
   Le <- nautilus:::.depthProfileLayout(14, 2, 7, legend = TRUE)
-  expect_equal(Le$per_page, 14); expect_equal(Le$capacity, 13); expect_equal(Le$legend_cell, 14)
-  # single panel: no spare cell -> falls back to that panel's own legend (no reservation)
+  expect_equal(Le$per_page, 14); expect_equal(Le$capacity, 14); expect_equal(Le$legend_cell, 15)
+  expect_length(Le$pages, 1)
+  L2 <- nautilus:::.depthProfileLayout(2, 1, 2, legend = TRUE)
+  expect_equal(L2$matrix, matrix(1:3, ncol = 1L))
+  expect_equal(L2$capacity, 2L)
+  expect_equal(L2$height, nautilus:::.depthProfileLayout(2, 1, 2, legend = FALSE)$height + 1.6)
+  # A lone 1x1 panel retains its compact legend.
   L1g <- nautilus:::.depthProfileLayout(1, NULL, NULL, legend = TRUE)
   expect_true(is.na(L1g$legend_cell))
 })
@@ -103,6 +119,62 @@ test_that("plotDepthProfiles draws a multi-deployment PDF end to end (synthetic 
   expect_gt(file.size(tmp3), 0)
 })
 
+test_that("shared legend pagination counts deployment panels only", {
+  tags <- .dpTags()
+  tags$C <- transform(tags$A, ID = "C")
+  pf <- tempfile(fileext = ".pdf"); on.exit(unlink(pf), add = TRUE)
+  pages <- function(path) {
+    bytes <- readBin(path, "raw", file.info(path)$size)
+    length(grepRaw(charToRaw("/Type /Page"), bytes, all = TRUE)) -
+      length(grepRaw(charToRaw("/Type /Pages"), bytes, all = TRUE))
+  }
+  plotDepthProfiles(tags[1:2], ncols = 1, nrows = 2, plot = FALSE, plot.file = pf, verbose = FALSE)
+  expect_equal(pages(pf), 1L)
+  plotDepthProfiles(tags, ncols = 1, nrows = 2, plot = FALSE, plot.file = pf, verbose = FALSE)
+  expect_equal(pages(pf), 2L)
+  plotDepthProfiles(tags, ncols = 2, nrows = 2, plot = FALSE, plot.file = pf, verbose = FALSE)
+  expect_equal(pages(pf), 1L)
+  plotDepthProfiles(tags[1:2], ncols = 1, nrows = 1, plot = FALSE, plot.file = pf, verbose = FALSE)
+  expect_equal(pages(pf), 2L)
+})
+
+test_that("only finite depth/colour pairs contribute to binning and shared or individual scales", {
+  t <- as.POSIXct("2020-01-01", tz = "UTC") + 0:7
+  a <- data.table::data.table(ID = "A", datetime = t,
+          depth = c(10, NA, 20, Inf, 30, 40, NA, NA), temp = c(6, -50, 12, 100, Inf, 18, -70, -80))
+  b <- data.table::data.table(ID = "B", datetime = t, depth = 1:8, temp = rep(c(10, 24), each = 4))
+  original <- data.table::copy(a)
+  binned <- nautilus:::.downsampleForPlot(a, "ID", "datetime", 2, "depth", "temp")
+  expect_equal(binned$temp, c(6, 12, 18, NA))
+  expect_equal(binned$depth, c(10, 20, 35, NA))
+
+  pf <- tempfile(fileext = ".pdf"); on.exit(unlink(pf), add = TRUE)
+  seen <- list()
+  legend_range <- NULL
+  drawer <- nautilus:::.drawDepthPanel
+  legend_drawer <- nautilus:::.drawLegendCell
+  testthat::local_mocked_bindings(.drawDepthPanel = function(dep, color.by, depth.col, datetime.col,
+                                                             color.pal, color_range, depth_ylim, ...) {
+    seen[[dep$id]] <<- color_range
+    drawer(dep, color.by, depth.col, datetime.col, color.pal, color_range, depth_ylim, ...)
+  }, .drawLegendCell = function(color.pal, zlim, ...) {
+    legend_range <<- zlim
+    legend_drawer(color.pal, zlim, ...)
+  })
+  for (seconds in list(2, NULL)) {
+    plotDepthProfiles(list(A = a, B = b), downsample = seconds, ncols = 1, nrows = 2,
+                      plot = FALSE, plot.file = pf, verbose = FALSE)
+    expect_equal(seen, list(A = c(6, 24), B = c(6, 24)))
+    expect_equal(legend_range, c(6, 24))
+    legend_range <- NULL
+    plotDepthProfiles(list(A = a, B = b), downsample = seconds, same.color.scale = FALSE,
+                      plot = FALSE, plot.file = pf, verbose = FALSE)
+    expect_equal(seen, list(A = c(6, 18), B = c(10, 24)))
+    expect_null(legend_range)
+  }
+  expect_equal(a, original)
+})
+
 test_that("plotDepthProfiles accepts each geom and rejects an unknown one", {
   mk <- function(id, n = 200) data.frame(
     ID = id, datetime = as.POSIXct("2020-01-01", tz = "UTC") + seq_len(n),
@@ -142,14 +214,6 @@ test_that(".drawColorLine breaks the trace across recording gaps and missing sam
 #
 # plotDepthProfiles used to carry its own `cex = 1.15` and a private jet-style ramp, while the rest of
 # the family takes a shared `theme`. This is the migration.
-
-# Two deployments, drawn to a throwaway PDF - enough to exercise the real drawing path.
-.dpTags <- function() {
-  mk <- function(id, n = 200) data.frame(
-    ID = id, datetime = as.POSIXct("2020-01-01", tz = "UTC") + seq_len(n),
-    depth = abs(sin(seq_len(n) / 20)) * 40, temp = 15 + cos(seq_len(n) / 30) * 3)
-  list(A = mk("A"), B = mk("B"))
-}
 
 # The ramp the function is expected to build for a given theme: the theme's sequential colours,
 # re-weighted 2:3 so the upper 30% of the ramp gets extra resolution (the shape inherited from the
