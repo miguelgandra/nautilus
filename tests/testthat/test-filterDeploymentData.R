@@ -119,6 +119,23 @@ test_that("filterDeploymentData applies a full custom deployment window", {
   expect_gt(stats::median(kept$depth), 3.5)
 })
 
+test_that("deployment trimming preserves negative pressure readings for downstream physical limits", {
+  for (hz in c(1, 100)) {
+    t <- as.POSIXct("2026-01-01", tz = "UTC") + (0:199) / hz
+    depth <- rep(30, length(t)); depth[c(40, 50)] <- c(-0.2, -1018.2)
+    d <- buildTagData(data.frame(datetime = t, depth = depth), id = "A01", verbose = "quiet")
+    window <- data.frame(ID = "A01", start = t[1L], end = tail(t, 1L))
+    out <- run_quiet(filterDeploymentData(d, custom.deployment.times = window,
+                                         min.deployment.hours = 0, verbose = "quiet"))[[1L]]
+    expect_equal(out$depth, depth)
+    expect_equal(d$depth, depth)
+    res <- checkSensorQuality(out, sensors = list(depth = anomalyControl(15, 0.5, valid.range = c(-10, 2000))),
+                              apply = TRUE, verbose = "quiet")
+    expect_true(is.na(res$curated_data$A01$depth[50L]))
+    expect_match(res$issues$message, "1 out-of-range reading", fixed = TRUE)
+  }
+})
+
 test_that("filterDeploymentData works with non-default column names (F4 regression)", {
   f <- .make_deployment(cols = c("animal", "time", "dep"))
 

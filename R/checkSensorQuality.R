@@ -82,6 +82,20 @@
 #' time and does not extrapolate at record boundaries. Sustained anomalies remain missing. Rows,
 #' timestamps and unscreened channels are retained.
 #'
+#' ## Glitch segments
+#'
+#' Set \code{glitch.gap} in a channel's [anomalyControl()] to identify sustained malfunctions from
+#' clustered range violations, implausible changes and stalls. Consecutive flags separated by at most
+#' this many seconds form a candidate segment. A cluster with at least \code{glitch.min.flags} distinct
+#' flagged observations is masked from its first to its last flagged reading, including apparently
+#' in-range values between them. An opposite pair of abrupt changes can also identify an excursion;
+#' its recovery sample is retained. A one-sample returning spike is still eligible for interpolation.
+#' In this mode, the gap setting replaces \code{outlier.window} for grouping and the mask is confined
+#' to flagged readings and detected segments. Clean intervals between separate clusters are retained.
+#' Segments are detected independently per channel, and the original time grid and other sensors are
+#' preserved. Choose a gap that matches the intermittency of the malfunction and inspect the report
+#' before applying repairs.
+#'
 #' ## Sampling and scientific limitations
 #'
 #' The current rate detector first requires
@@ -110,7 +124,8 @@
 #' With \code{apply = TRUE}, each checked, non-empty deployment receives a history entry recording the
 #' screened channels, detector count, application mode and interpolation setting. Configured physical
 #' limits and their per-channel violation counts are also recorded. The full channel controls and a
-#' sample-level anomaly mask are not stored in that entry. No deployment-exclusion log is written.
+#' sample-level anomaly mask are not stored in that entry. When enabled, glitch settings and the
+#' detected segment intervals are recorded. No deployment-exclusion log is written.
 #'
 #' ## Diagnostic report
 #'
@@ -120,7 +135,7 @@
 #' Traces and markers show the original readings and proposed treatment, with long traces and removed
 #' readings decimated for display.
 #'
-#' @return A list with two elements:
+#' @return A list containing:
 #' \describe{
 #'   \item{\code{curated_data}}{With \code{return.data = TRUE}, a named list of deployment datasets.
 #'     Sensor values are repaired only when \code{apply = TRUE}. With \code{return.data = FALSE}, a
@@ -130,6 +145,10 @@
 #'     zero-row table when no anomalies are found. Columns are \code{id}, \code{channel},
 #'     \code{severity}, \code{n_corrected}, \code{spikes}, \code{blocks}, \code{pct_affected} and
 #'     \code{message}.}
+#'   \item{\code{glitch_segments}}{Present when segment detection was enabled for any channel.
+#'     A data frame with \code{id}, \code{channel}, \code{start}, \code{end}, \code{n_flags} (evidence
+#'     observations) and \code{n_masked} (observed readings within each interval). Returned in both
+#'     report-only and repair runs, including a zero-row table when no segments are detected.}
 #' }
 #'
 #' In \code{issues}, \code{severity} is \code{"warning"} for sustained anomalies or range violations and \code{"info"}
@@ -137,6 +156,8 @@
 #' selected spike samples, initially flagged block samples and out-of-range readings, including in report-only runs.
 #' Physical range violations are counted separately in the issue message. The count
 #' excludes additional missing-gap cleanup and does not confirm successful interpolation.
+#' With segment detection enabled, observed readings inside each masked interval are included in
+#' \code{n_corrected}, with overlapping range and rate flags counted once.
 #' \code{spikes} counts isolated-spike groups and \code{blocks} counts contiguous flagged block runs.
 #' \code{pct_affected} estimates affected duration relative to the full recording span; it is not the
 #' percentage of rows replaced.
@@ -217,9 +238,18 @@ checkSensorQuality <- function(data,
     .as_control(sensors[[nm]], anomalyControl, "nautilus_anomaly", paste0("sensors$", nm))), names(sensors))
   channels <- names(sensors)
   valid_ranges <- Filter(Negate(is.null), lapply(sensors, `[[`, "valid.range"))
+  glitch_controls <- Filter(Negate(is.null), lapply(sensors, function(control) {
+    if (!is.null(control$glitch.gap)) list(gap_seconds = control$glitch.gap, min_flags = control$glitch.min.flags)
+  }))
+  empty_glitches <- data.frame(id = character(0), channel = character(0), start = as.POSIXct(character(0), tz = "UTC"),
+                               end = as.POSIXct(character(0), tz = "UTC"), n_flags = integer(0), n_masked = integer(0))
 
   r <- .resolveInput(data, id.col = id.col)
-  if (r$n == 0) return(list(curated_data = if (return.data) list() else NULL, issues = .emptyQualityIssues()))
+  if (r$n == 0) {
+    result <- list(curated_data = if (return.data) list() else NULL, issues = .emptyQualityIssues())
+    if (length(glitch_controls)) result$glitch_segments <- empty_glitches
+    return(result)
+  }
   make_plots <- plot || !is.null(plot.file)
 
   hdr_bullets <- sprintf("Input: %d tag%s", r$n, if (r$n != 1) "s" else "")
@@ -234,6 +264,7 @@ checkSensorQuality <- function(data,
   results         <- if (return.data) vector("list", r$n) else NULL
   saved           <- vector("list", r$n)
   all_issues      <- vector("list", r$n)
+  all_glitches    <- vector("list", r$n)
   summary_records <- if (make_plots) vector("list", r$n) else NULL
   payloads        <- list()
   n_flagged <- 0L
@@ -263,6 +294,7 @@ checkSensorQuality <- function(data,
 
     # detect per channel; collect an issue row + (when plotting) a panel; write the repair only if apply
     tag_issues <- .emptyQualityIssues(); panels <- list()
+    tag_glitches <- list()
     ranges_checked <- valid_ranges[intersect(names(valid_ranges), names(x))]
     range_counts <- stats::setNames(integer(length(ranges_checked)), names(ranges_checked))
     for (ch in channels) {
@@ -271,6 +303,11 @@ checkSensorQuality <- function(data,
       res <- if (ch %in% .oxygenChannels()) .detectOxygenAnomalies(x, ch, datetime.col, sensors[[ch]]) else
         .detectChannelAnomalies(x, ch, datetime.col, sensors[[ch]], fill)
       if (ch %in% names(ranges_checked)) range_counts[ch] <- length(res$range_indices)
+      if (!is.null(res$glitch_segments) && nrow(res$glitch_segments)) {
+        seg <- res$glitch_segments
+        tag_glitches[[ch]] <- data.frame(id = id, channel = ch, start = seg$start, end = seg$end,
+                                         n_flags = as.integer(seg$n_flags), n_masked = as.integer(seg$n_masked))
+      }
       if (res$anomalies) {
         tag_issues <- rbind(tag_issues, .qualityIssue(id, ch, res, fill))
         if (make_plots) panels[[length(panels) + 1L]] <- .qualityChannelPanel(x, ch, datetime.col, res)
@@ -281,6 +318,7 @@ checkSensorQuality <- function(data,
       if (lvl >= 2L) .log_detail(lvl, .qualityChannelLine(ch, res))
     }
     all_issues[[i]] <- tag_issues
+    all_glitches[[i]] <- if (length(tag_glitches)) do.call(rbind, tag_glitches) else empty_glitches
     any_anom <- nrow(tag_issues) > 0
     if (any_anom) n_flagged <- n_flagged + 1L
 
@@ -300,6 +338,11 @@ checkSensorQuality <- function(data,
         if (length(ranges_checked)) {
           history$valid_ranges <- ranges_checked
           history$n_out_of_range <- range_counts
+        }
+        glitch_checked <- glitch_controls[intersect(names(glitch_controls), names(x))]
+        if (length(glitch_checked)) {
+          history$glitch_controls <- glitch_checked
+          history$glitch_segments <- all_glitches[[i]]
         }
         x <- .restoreMeta(x, do.call(.appendProcessing, c(list(meta = meta, step = "checkSensorQuality"), history)))
       }
@@ -358,5 +401,12 @@ checkSensorQuality <- function(data,
   }
 
   curated <- if (return.data) results else if (apply) unlist(saved, use.names = FALSE) else NULL
-  list(curated_data = curated, issues = issues)
+  result <- list(curated_data = curated, issues = issues)
+  if (length(glitch_controls)) {
+    segments <- do.call(rbind, all_glitches)
+    if (is.null(segments)) segments <- empty_glitches
+    rownames(segments) <- NULL
+    result$glitch_segments <- segments
+  }
+  result
 }

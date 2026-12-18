@@ -160,3 +160,22 @@ test_that("configurable physical limits also screen sparse oxygen readings", {
   expect_true(all(out$issues$severity == "warning"))
   expect_true(all(grepl("out-of-range", out$issues$message, fixed = TRUE)))
 })
+
+test_that("glitch segments respect sparse optode observations and preserve the time grid", {
+  dt <- as.POSIXct("2026-01-01", tz = "UTC") + 0:80
+  oxygen <- rep(NA_real_, length(dt))
+  obs <- seq(1L, 81L, by = 10L)
+  oxygen[obs] <- c(200, 500, 205, -5, 210, 500, 215, 220, 225)
+  d <- data.frame(ID = "OX_GLITCH", datetime = dt, oxygen = oxygen, depth = rep(12, length(dt)))
+  ctrl <- list(oxygen = anomalyControl(1, 0.01, valid.range = c(0, 350), glitch.gap = 25))
+  res <- checkSensorQuality(d, sensors = ctrl, apply = TRUE, interpolate = TRUE, verbose = "quiet")
+  got <- res$curated_data[[1L]]
+  expected <- oxygen; expected[obs[2:6]] <- NA_real_
+  expect_equal(got$oxygen, expected)
+  expect_equal(got$depth, d$depth)
+  expect_equal(got$datetime, dt)
+  expect_equal(res$issues$n_corrected, 5L)
+  expect_equal(res$glitch_segments$n_masked, 5L)
+  expect_equal(res$glitch_segments$start, dt[obs[2]])
+  expect_equal(res$glitch_segments$end, dt[obs[6]])
+})

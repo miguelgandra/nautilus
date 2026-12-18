@@ -682,6 +682,21 @@ test_that("verbose output is a standardized cli block (no legacy print/cat cruft
   expect_match(d1, "A01.*channel.*rows.*Hz")          # normal level: compact id . channels . rows . Hz summary
 })
 
+test_that("depth diagnostics report the stored range and distinguish native extrema before averaging", {
+  t <- as.POSIXct("2026-01-01", tz = "UTC") + (0:1999) / 100
+  d <- data.frame(datetime = t, depth = rep(30, length(t)))
+  d$depth[500L] <- 1021.154
+  tag <- buildTagData(d, id = "DEPTH", verbose = "quiet")
+  output <- NULL
+  txt <- paste(cli::cli_fmt(suppressWarnings(output <- processTagData(tag, downsample.to = 20,
+    depth.drift = depthDriftControl(method = "none"), verbose = "detailed"))), collapse = "\n")
+  stored_max <- max(output[[1L]]$depth, na.rm = TRUE)
+  expect_lt(stored_max, max(d$depth))
+  expect_equal(summarizeTagData(output, verbose = "quiet")$depth_max, stored_max)
+  expect_match(txt, sprintf("%.1f m (output; native", stored_max), fixed = TRUE)
+  expect_match(txt, "1021.2 m before downsampling", fixed = TRUE)
+})
+
 test_that("data.table progress messages are silenced during the run", {
   before <- getOption("datatable.showProgress")
   .run(list(A01 = .mk()), orientation.algorithm = "tilt_compass", downsample.to = NULL)

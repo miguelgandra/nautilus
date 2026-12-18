@@ -11,7 +11,9 @@ anomalyControl(
   sensor.accuracy.percent = NULL,
   outlier.window = 5,
   stall.threshold = 5,
-  valid.range = NULL
+  valid.range = NULL,
+  glitch.gap = NULL,
+  glitch.min.flags = 3L
 )
 }
 \arguments{
@@ -45,6 +47,16 @@ constant readings are not flagged. Raise it for channels that legitimately remai
 units. Values outside the limits (and infinite readings) are flagged independently of their
 rate of change and replaced with \code{NA} when repairs are applied, even when interpolation is enabled.
 Use \code{-Inf} or \code{Inf} for an unbounded end. Default \code{NULL} disables this check.}
+
+\item{glitch.gap}{Optional maximum time in seconds between successive anomaly flags when
+identifying a continuous sensor malfunction. With a value supplied, range violations, abrupt
+changes and stalls within this gap can form a segment; all readings inside the segment are
+masked without interpolation. Default \code{NULL} uses the existing point-wise detector.}
+
+\item{glitch.min.flags}{Minimum number of distinct flagged observations needed to form a glitch
+segment (default 3). A pair of opposite abrupt changes bounding a multi-sample excursion within
+\code{glitch.gap} can also define a segment. A single-sample returning spike is still eligible for
+interpolation. Only used when \code{glitch.gap} is supplied.}
 }
 \value{
 A validated \code{nautilus_anomaly} object, for one entry of \code{\link[=checkSensorQuality]{checkSensorQuality()}}'s \code{sensors}
@@ -61,6 +73,8 @@ call, each judged on its own terms.
 \examples{
 anomalyControl(rate.threshold = 7, sensor.resolution = 0.5, sensor.accuracy.percent = 1)
 anomalyControl(rate.threshold = 1, sensor.resolution = 0.05, valid.range = c(-5, 40))
+anomalyControl(rate.threshold = 1, sensor.resolution = 0.05,
+               valid.range = c(0, 35), glitch.gap = 5)
 }
 \seealso{
 \code{\link[=checkSensorQuality]{checkSensorQuality()}}

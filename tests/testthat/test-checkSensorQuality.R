@@ -213,6 +213,88 @@ test_that("range violations are reported and saved through the RDS workflow", {
   expect_gt(file.size(pdf), 0)
 })
 
+test_that("glitch segments mask in-range values between hard faults while retaining other channels", {
+  d <- .mk(n = 3500, rate_hz = 100)
+  d$depth <- rep(30, nrow(d)); d$temp <- rep(20, nrow(d)); d$ax <- sin(seq_len(nrow(d)))
+  # Pressure/temperature failures can briefly return apparently valid values between hard faults.
+  first <- 501:520; second <- 3001:3020
+  for (i in list(first, second)) {
+    d$depth[i] <- 1021.15; d$temp[i] <- 0
+    d$depth[i[c(1, 10, 20)]] <- c(-1018.2, 3060.6, -1018.2)
+    d$temp[i[c(1, 10, 20)]] <- c(-51.2, 153.59, -50.4)
+  }
+  d$temp[2000L] <- 30 # separate, returning one-sample spike
+  d <- buildTagData(d, verbose = "quiet")
+  sensors <- list(depth = anomalyControl(15, 0.5, valid.range = c(-10, 2000), glitch.gap = 0.25),
+                  temp = anomalyControl(1, 0.05, valid.range = c(0, 35), glitch.gap = 0.25))
+  pf <- tempfile(fileext = ".pdf"); on.exit(unlink(pf), add = TRUE)
+  report <- .run(d, sensors, plot.file = pf)
+  expect_gt(file.size(pf), 0)
+  expect_equal(report$curated_data$A01$depth, d$depth)
+  expect_equal(report$curated_data$A01$temp, d$temp)
+  expect_equal(nrow(report$glitch_segments), 4L)
+  expect_equal(report$glitch_segments$start, rep(d$datetime[c(first[1], second[1])], 2))
+  expect_equal(report$glitch_segments$end, rep(d$datetime[c(tail(first, 1), tail(second, 1))], 2))
+  expect_equal(report$glitch_segments$n_masked, rep(20L, 4L))
+
+  out <- .repair(d, sensors)
+  got <- out$curated_data$A01
+  expected_depth <- d$depth; expected_depth[c(first, second)] <- NA_real_
+  expected_temp <- d$temp; expected_temp[c(first, second)] <- NA_real_; expected_temp[2000L] <- 20
+  expect_equal(got$depth, expected_depth)
+  expect_equal(got$temp, expected_temp)
+  expect_equal(got$datetime, d$datetime)
+  expect_equal(got$ax, d$ax)
+  expect_equal(out$issues$n_corrected, c(40L, 41L))
+  expect_equal(out$issues$spikes, c(0L, 1L))
+  expect_equal(out$issues$blocks, c(2L, 2L))
+  expect_equal(out$glitch_segments, report$glitch_segments)
+  step <- tail(getTagMetadata(got)$processing, 1L)[[1L]]
+  expect_equal(step$glitch_segments$n_masked, rep(20L, 4L))
+  expect_equal(step$glitch_controls$temp$gap_seconds, 0.25)
+  expect_equal(step$n_out_of_range, c(depth = 6L, temp = 6L))
+})
+
+test_that("a returning multi-sample excursion is masked without removing the recovery sample", {
+  d <- .mk(n = 600, rate_hz = 100)
+  d$temp <- rep(20, nrow(d)); d$temp[100:120] <- 30
+  sensors <- list(temp = anomalyControl(1, 0.05, valid.range = c(0, 35), glitch.gap = 1))
+  for (fill in c(TRUE, FALSE)) {
+    res <- .repair(d, sensors, interpolate = fill)
+    expected <- d$temp; expected[100:120] <- NA_real_
+    expect_equal(res$curated_data$A01$temp, expected)
+    expect_equal(res$glitch_segments$start, d$datetime[100L])
+    expect_equal(res$glitch_segments$end, d$datetime[120L])
+    expect_equal(res$glitch_segments$n_masked, 21L)
+    expect_equal(res$issues$n_corrected, 21L)
+  }
+})
+
+test_that("segment grouping uses elapsed time and a configurable minimum number of flags", {
+  d <- .mk(n = 10)
+  d$datetime[6:10] <- d$datetime[6:10] + 3600
+  d$temp <- c(20, -51, 20, -51, 20, -51, 20, -51, 20, 20)
+  ctl <- function(n) list(temp = anomalyControl(1e6, 0.05, valid.range = c(0, 35),
+                                                glitch.gap = 5, glitch.min.flags = n))
+  three <- .repair(d, ctl(3))
+  expect_equal(nrow(three$glitch_segments), 0L)
+  expect_equal(which(is.na(three$curated_data$A01$temp)), c(2L, 4L, 6L, 8L))
+  two <- .repair(d, ctl(2))
+  expect_equal(nrow(two$glitch_segments), 2L)
+  expect_equal(which(is.na(two$curated_data$A01$temp)), c(2:4, 6:8))
+  expect_error(anomalyControl(1, 0.05, glitch.gap = -1), "glitch.gap", fixed = TRUE)
+  expect_error(anomalyControl(1, 0.05, glitch.min.flags = 1), "glitch.min.flags", fixed = TRUE)
+})
+
+test_that("segment detection supports low-frequency sensor records", {
+  d <- .mk(n = 60, rate_hz = 0.05)
+  d$temp <- 20 + sin(seq_len(nrow(d)) / 5)
+  res <- .repair(d, list(temp = anomalyControl(1, 0.05, glitch.gap = 60)))
+  expect_equal(nrow(res$issues), 0L)
+  expect_equal(nrow(res$glitch_segments), 0L)
+  expect_equal(res$curated_data$A01$temp, d$temp)
+})
+
 test_that("several channels are screened in one call (the multi-channel unification)", {
   d <- .mk(spike_at = 30, spike_val = 100)                           # depth spike
   d[, temp := 15 + sin(seq_len(60) / 7)]; d$temp[45] <- 60           # + a temp spike

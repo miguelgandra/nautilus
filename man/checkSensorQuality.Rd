@@ -74,7 +74,7 @@ to label a processing run or avoid overwriting earlier files. Default \code{NULL
 \code{2}/\code{"detailed"} (default).}
 }
 \value{
-A list with two elements:
+A list containing:
 \describe{
 \item{\code{curated_data}}{With \code{return.data = TRUE}, a named list of deployment datasets.
 Sensor values are repaired only when \code{apply = TRUE}. With \code{return.data = FALSE}, a
@@ -84,6 +84,10 @@ run.}
 zero-row table when no anomalies are found. Columns are \code{id}, \code{channel},
 \code{severity}, \code{n_corrected}, \code{spikes}, \code{blocks}, \code{pct_affected} and
 \code{message}.}
+\item{\code{glitch_segments}}{Present when segment detection was enabled for any channel.
+A data frame with \code{id}, \code{channel}, \code{start}, \code{end}, \code{n_flags} (evidence
+observations) and \code{n_masked} (observed readings within each interval). Returned in both
+report-only and repair runs, including a zero-row table when no segments are detected.}
 }
 
 In \code{issues}, \code{severity} is \code{"warning"} for sustained anomalies or range violations and \code{"info"}
@@ -91,6 +95,8 @@ for isolated spikes only; these labels do not themselves issue R warnings. \code
 selected spike samples, initially flagged block samples and out-of-range readings, including in report-only runs.
 Physical range violations are counted separately in the issue message. The count
 excludes additional missing-gap cleanup and does not confirm successful interpolation.
+With segment detection enabled, observed readings inside each masked interval are included in
+\code{n_corrected}, with overlapping range and rate flags counted once.
 \code{spikes} counts isolated-spike groups and \code{blocks} counts contiguous flagged block runs.
 \code{pct_affected} estimates affected duration relative to the full recording span; it is not the
 percentage of rows replaced.
@@ -133,6 +139,21 @@ time and does not extrapolate at record boundaries. Sustained anomalies remain m
 timestamps and unscreened channels are retained.
 }
 
+\subsection{Glitch segments}{
+
+Set \code{glitch.gap} in a channel's \code{\link[=anomalyControl]{anomalyControl()}} to identify sustained malfunctions from
+clustered range violations, implausible changes and stalls. Consecutive flags separated by at most
+this many seconds form a candidate segment. A cluster with at least \code{glitch.min.flags} distinct
+flagged observations is masked from its first to its last flagged reading, including apparently
+in-range values between them. An opposite pair of abrupt changes can also identify an excursion;
+its recovery sample is retained. A one-sample returning spike is still eligible for interpolation.
+In this mode, the gap setting replaces \code{outlier.window} for grouping and the mask is confined
+to flagged readings and detected segments. Clean intervals between separate clusters are retained.
+Segments are detected independently per channel, and the original time grid and other sensors are
+preserved. Choose a gap that matches the intermittency of the malfunction and inspect the report
+before applying repairs.
+}
+
 \subsection{Sampling and scientific limitations}{
 
 The current rate detector first requires
@@ -162,7 +183,8 @@ copies, ordered by timestamp, so later edits to them cannot change the input.
 With \code{apply = TRUE}, each checked, non-empty deployment receives a history entry recording the
 screened channels, detector count, application mode and interpolation setting. Configured physical
 limits and their per-channel violation counts are also recorded. The full channel controls and a
-sample-level anomaly mask are not stored in that entry. No deployment-exclusion log is written.
+sample-level anomaly mask are not stored in that entry. When enabled, glitch settings and the
+detected segment intervals are recorded. No deployment-exclusion log is written.
 }
 
 \subsection{Diagnostic report}{

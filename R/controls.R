@@ -228,12 +228,22 @@ integrityControl <- function(duplication.error        = 0.999,
 #'   units. Values outside the limits (and infinite readings) are flagged independently of their
 #'   rate of change and replaced with `NA` when repairs are applied, even when interpolation is enabled.
 #'   Use `-Inf` or `Inf` for an unbounded end. Default `NULL` disables this check.
+#' @param glitch.gap Optional maximum time in seconds between successive anomaly flags when
+#'   identifying a continuous sensor malfunction. With a value supplied, range violations, abrupt
+#'   changes and stalls within this gap can form a segment; all readings inside the segment are
+#'   masked without interpolation. Default `NULL` uses the existing point-wise detector.
+#' @param glitch.min.flags Minimum number of distinct flagged observations needed to form a glitch
+#'   segment (default 3). A pair of opposite abrupt changes bounding a multi-sample excursion within
+#'   `glitch.gap` can also define a segment. A single-sample returning spike is still eligible for
+#'   interpolation. Only used when `glitch.gap` is supplied.
 #' @return A validated `nautilus_anomaly` object, for one entry of [checkSensorQuality()]'s `sensors`
 #'   argument.
 #' @seealso [checkSensorQuality()]
 #' @examples
 #' anomalyControl(rate.threshold = 7, sensor.resolution = 0.5, sensor.accuracy.percent = 1)
 #' anomalyControl(rate.threshold = 1, sensor.resolution = 0.05, valid.range = c(-5, 40))
+#' anomalyControl(rate.threshold = 1, sensor.resolution = 0.05,
+#'                valid.range = c(0, 35), glitch.gap = 5)
 #' @export
 anomalyControl <- function(rate.threshold,
                            sensor.resolution,
@@ -241,11 +251,15 @@ anomalyControl <- function(rate.threshold,
                            sensor.accuracy.percent = NULL,
                            outlier.window = 5,
                            stall.threshold = 5,
-                           valid.range = NULL) {
+                           valid.range = NULL,
+                           glitch.gap = NULL,
+                           glitch.min.flags = 3L) {
   .assert_number(rate.threshold, "rate.threshold", min = 0)
   .assert_number(sensor.resolution, "sensor.resolution", min = 0)
   .assert_number(outlier.window, "outlier.window", min = 0)
   .assert_number(stall.threshold, "stall.threshold", min = 0)
+  .assert_number(glitch.gap, "glitch.gap", min = 0, null_ok = TRUE)
+  .assert_count(glitch.min.flags, "glitch.min.flags", min = 2L)
   if (!is.null(valid.range) &&
       (!is.numeric(valid.range) || is.complex(valid.range) || !is.null(dim(valid.range)) ||
        length(valid.range) != 2L || anyNA(valid.range) || valid.range[1L] >= valid.range[2L]))
@@ -256,7 +270,8 @@ anomalyControl <- function(rate.threshold,
   if (!is.null(sensor.accuracy.percent)) .assert_number(sensor.accuracy.percent, "sensor.accuracy.percent", min = 0, max = 100)
   structure(list(rate.threshold = rate.threshold, sensor.resolution = sensor.resolution,
                  sensor.accuracy.fixed = sensor.accuracy.fixed, sensor.accuracy.percent = sensor.accuracy.percent,
-                 outlier.window = outlier.window, stall.threshold = stall.threshold, valid.range = valid.range),
+                 outlier.window = outlier.window, stall.threshold = stall.threshold, valid.range = valid.range,
+                 glitch.gap = glitch.gap, glitch.min.flags = as.integer(glitch.min.flags)),
             class = "nautilus_anomaly")
 }
 

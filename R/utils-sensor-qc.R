@@ -839,23 +839,14 @@
   which(!is.na(v) & (!is.finite(v) | v < limits[1L] | v > limits[2L]))
 }
 
-#' Detect anomalies in one channel and return a repair PLAN, WITHOUT touching `dt`.
-#'
-#' The exact detection + repair algorithm runs on a working copy of the channel vector; the function
-#' returns the repaired vector plus the flagged / interpolated / block indices and counts. The driver
-#' writes the repaired vector back only when `apply = TRUE`, so a report-only run leaves the data
-#' untouched. `severity` is `"warning"` for a malfunction/stall block or a physical range violation,
-#' and `"info"` when only isolated spikes were found.
+#' Collect range, rate and stall evidence on a working copy of a channel
 #' @keywords internal
 #' @noRd
-.detectChannelAnomalies <- function(dt, sensor.col, datetime.col, ctrl, interpolate) {
+.channelAnomalyEvidence <- function(v, times, sensor.col, ctrl) {
   rate.threshold    <- ctrl$rate.threshold
   sensor.resolution <- ctrl$sensor.resolution
-  outlier.window    <- ctrl$outlier.window
   stall.threshold   <- ctrl$stall.threshold
 
-  times <- dt[[datetime.col]]
-  v <- dt[[sensor.col]]                              # WORKING COPY - the algorithm mutates this, never dt
   range_indices <- .sensorRangeViolations(v, ctrl$valid.range)
   # Mask impossible readings before checking changes or stalls so valid neighbours are not flagged
   # for jumping to/from an invalid value, and interpolation never uses one as an endpoint.
@@ -863,7 +854,10 @@
 
   time_diffs <- round(as.numeric(diff(times), units = "secs"), 6)
   nominal_interval <- stats::median(time_diffs, na.rm = TRUE)
-  sampling_freq <- if (sensor.col %in% .oxygenChannels()) 1 / nominal_interval else round(1 / nominal_interval, 1)
+  # Segment detection uses elapsed seconds and must also work below 0.1 Hz, where rounding the
+  # nominal frequency to one decimal could make every positive value look like a stall.
+  sampling_freq <- if (sensor.col %in% .oxygenChannels() || !is.null(ctrl$glitch.gap))
+    1 / nominal_interval else round(1 / nominal_interval, 1)
   dt_secs <- c(NA, as.numeric(diff(times), units = "secs"))
   value_diff <- c(NA, diff(v))
 
@@ -898,6 +892,97 @@
     end_indices <- rle_indices[stall_periods]
     for (a in seq_along(start_indices)) stall_indices <- c(stall_indices, start_indices[a]:end_indices[a])
   }
+  list(values = v, range_indices = range_indices, jump_indices = jump_indices,
+       stall_indices = stall_indices, nominal_interval = nominal_interval, sampling_freq = sampling_freq)
+}
+
+#' Group anomaly evidence by elapsed time, preserving gaps between separate events
+#' @keywords internal
+#' @noRd
+.qcFlagGroups <- function(indices, times, gap) {
+  indices <- sort(unique(indices))
+  if (!length(indices)) return(list())
+  elapsed <- diff(as.numeric(times[indices]))
+  split(indices, cumsum(c(TRUE, !is.finite(elapsed) | elapsed > gap)))
+}
+
+#' Mask complete malfunction segments and repair isolated returning spikes
+#' @keywords internal
+#' @noRd
+.repairGlitchSegments <- function(v, times, range_indices, hard_indices, jump_indices, stall_indices,
+                                  ctrl, interpolate, nominal_interval, sampling_freq) {
+  groups <- .qcFlagGroups(c(hard_indices, jump_indices, stall_indices), times, ctrl$glitch.gap)
+  jump_only <- setdiff(jump_indices, c(hard_indices, stall_indices))
+  bounds <- list()
+  spikes <- integer(0)
+  unresolved <- integer(0)
+  for (group in groups) {
+    first <- group[1L]; last <- group[length(group)]
+    returning_pair <- length(group) == 2L && all(group %in% jump_only) &&
+      sign(v[first] - v[first - 1L]) != sign(v[last] - v[last - 1L])
+    if (returning_pair && last == first + 1L) {
+      spikes <- c(spikes, first)
+    } else if (returning_pair || length(group) >= ctrl$glitch.min.flags) {
+      # For an excursion bounded by two opposite jumps, the second edge is the recovery sample.
+      bounds[[length(bounds) + 1L]] <- c(first, if (returning_pair) last - 1L else last, length(group))
+    } else {
+      unresolved <- c(unresolved, setdiff(group, hard_indices))
+    }
+  }
+
+  bounds <- if (length(bounds)) do.call(rbind, bounds) else matrix(integer(0), nrow = 0L, ncol = 3L)
+  segments <- Map(seq.int, bounds[, 1L], bounds[, 2L])
+  segment_indices <- as.integer(unlist(segments, use.names = FALSE))
+  glitch_segments <- data.frame(first = bounds[, 1L], last = bounds[, 2L],
+                                start = times[bounds[, 1L]], end = times[bounds[, 2L]],
+                                n_flags = bounds[, 3L],
+                                n_masked = vapply(segments, function(i) sum(!is.na(v[i])), integer(1)))
+  block_indices <- sort(unique(c(segment_indices, unresolved)))
+  masked <- sort(unique(c(block_indices, hard_indices, spikes)))
+  flagged <- masked[!is.na(v[masked])]
+  if (length(masked)) v[masked] <- NA
+
+  # Interpolate only a verified one-sample returning spike with two unmasked neighbours.
+  filled <- integer(0)
+  if (interpolate && length(spikes)) {
+    filled <- spikes[is.finite(v[spikes - 1L]) & is.finite(v[spikes + 1L])]
+    v[filled] <- v[filled - 1L] / 2 + v[filled + 1L] / 2
+  }
+
+  # Account for the duration of whole segments and the nominal sample duration of other flags.
+  seconds <- sum(as.numeric(difftime(glitch_segments$end, glitch_segments$start, units = "secs")))
+  if (is.finite(nominal_interval) && nominal_interval > 0) {
+    seconds <- seconds + (nrow(glitch_segments) + length(setdiff(masked, segment_indices))) * nominal_interval
+  }
+  span <- if (length(times)) diff(range(as.numeric(times))) else 0
+  if (is.finite(span)) seconds <- min(seconds, span)
+  intrinsic_invalid <- setdiff(hard_indices, c(range_indices, block_indices))
+  n_spikes <- length(spikes) + length(intrinsic_invalid)
+  list(anomalies = length(flagged) > 0L, n_corr = length(flagged), affected_secs = seconds,
+       pct_affected = if (is.finite(span) && span > 0) 100 * seconds / span else 0,
+       spikes = n_spikes, block_values = length(block_indices),
+       severity = if (length(block_indices) || length(range_indices)) "warning" else if (length(flagged)) "info" else NA_character_,
+       sampling_freq = sampling_freq, flagged_outliers = flagged, interpolated_outliers = filled,
+       block_indices = block_indices, range_indices = range_indices, valid_range = ctrl$valid.range,
+       glitch_segments = glitch_segments, repaired = v)
+}
+
+#' Detect anomalies in one channel and return a repair plan without modifying the input table
+#' @keywords internal
+#' @noRd
+.detectChannelAnomalies <- function(dt, sensor.col, datetime.col, ctrl, interpolate) {
+  times <- dt[[datetime.col]]
+  evidence <- .channelAnomalyEvidence(dt[[sensor.col]], times, sensor.col, ctrl)
+  v <- evidence$values
+  range_indices <- evidence$range_indices
+  jump_indices <- evidence$jump_indices
+  stall_indices <- evidence$stall_indices
+  nominal_interval <- evidence$nominal_interval
+  sampling_freq <- evidence$sampling_freq
+  if (!is.null(ctrl$glitch.gap)) {
+    return(.repairGlitchSegments(dt[[sensor.col]], times, range_indices, range_indices, jump_indices,
+                                 stall_indices, ctrl, interpolate, nominal_interval, sampling_freq))
+  }
   outlier_indices <- unique(sort(c(jump_indices, stall_indices)))
 
   flagged_outliers <- c(); interpolated_outliers <- c(); block_indices <- c()
@@ -906,7 +991,7 @@
   anomalies <- length(outlier_indices) > 0
 
   if (anomalies) {
-    anomaly_window <- outlier.window * 60 * sampling_freq
+    anomaly_window <- ctrl$outlier.window * 60 * sampling_freq
     outlier_groups <- split(outlier_indices, cumsum(c(1, diff(outlier_indices) > anomaly_window)))
     for (group in outlier_groups) {
       if (length(group) == 2) {
@@ -990,6 +1075,32 @@
   # A rejected observation breaks the optode run even when the remaining time gap is short.
   runs <- split(observed, cumsum(c(0L, diff(kept) > 1L | elapsed <= 0 | elapsed > 1.5 * interval))[seq_along(observed)])
   runs <- Filter(function(i) length(i) >= 3L, runs)
+
+  if (!is.null(control$glitch.gap)) {
+    # Preserve the optode's observed cadence for rate/stall evidence. Hard invalid measurements
+    # still seed a glitch interval, even though they are excluded from those derivative tests.
+    times <- dt[[datetime.col]]
+    scans <- lapply(runs, function(i) .channelAnomalyEvidence(v[i], times[i], channel, control))
+    map <- function(field) as.integer(unlist(Map(function(i, r) i[r[[field]]], runs, scans), use.names = FALSE))
+    obs <- which(!is.na(v))
+    res <- .repairGlitchSegments(v[obs], times[obs], match(range_indices, obs), match(invalid, obs),
+                                   match(map("jump_indices"), obs), match(map("stall_indices"), obs),
+                                   control, FALSE, interval, 1 / interval)
+    segments <- res$glitch_segments
+    segments$first <- obs[segments$first]; segments$last <- obs[segments$last]
+    # Represent each masked interval on the original sensor grid for the diagnostic shading.
+    segment_rows <- as.integer(unlist(Map(seq.int, segments$first, segments$last), use.names = FALSE))
+    res$block_indices <- sort(unique(c(obs[res$block_indices], segment_rows)))
+    res$block_values <- length(res$block_indices)
+    res$flagged_outliers <- obs[res$flagged_outliers]
+    res$range_indices <- range_indices
+    res$glitch_segments <- segments
+    v[obs] <- res$repaired
+    res$repaired <- v
+    span <- diff(range(as.numeric(times)))
+    res$pct_affected <- if (is.finite(span) && span > 0) 100 * res$affected_secs / span else 0
+    return(res)
+  }
   scans <- lapply(runs, function(i) .detectChannelAnomalies(dt[i], channel, datetime.col, control, FALSE))
   map <- function(field) as.integer(unlist(Map(function(i, r) i[r[[field]]], runs, scans), use.names = FALSE))
   flagged <- sort(unique(c(invalid, map("flagged_outliers"))))
@@ -1014,6 +1125,9 @@
 .qualityChannelLine <- function(ch, res) {
   if (!res$anomalies) return(sprintf("%s: clean", ch))
   detail <- if (length(res$range_indices)) sprintf(" \u00b7 %s out of range", .formatNumber(length(res$range_indices))) else ""
+  if (!is.null(res$glitch_segments) && nrow(res$glitch_segments))
+    detail <- paste0(detail, sprintf(" \u00b7 %s glitch segment%s", .formatNumber(nrow(res$glitch_segments)),
+                                     if (nrow(res$glitch_segments) != 1L) "s" else ""))
   sprintf("%s: %s anomal%s \u00b7 %s (%.1f%%)%s", ch, .formatNumber(res$n_corr),
           if (res$n_corr == 1) "y" else "ies", .formatDuration(res$affected_secs), res$pct_affected, detail)
 }
@@ -1048,12 +1162,15 @@
 .qualityIssue <- function(id, ch, res, interpolate) {
   n_blocks <- length(.contiguousRuns(res$block_indices))
   n_range <- length(res$range_indices)
+  n_glitch <- if (is.null(res$glitch_segments)) 0L else nrow(res$glitch_segments)
+  glitch_details <- if (n_glitch > 0) sprintf(" (%d glitch segment%s, %s readings within segments)",
+    n_glitch, if (n_glitch != 1) "s" else "", .formatNumber(sum(res$glitch_segments$n_masked))) else ""
   parts <- c(if (res$spikes > 0) sprintf("%d isolated spike%s", res$spikes, if (res$spikes != 1) "s" else ""),
-             if (n_blocks > 0) sprintf("%d malfunction/stall block%s", n_blocks, if (n_blocks != 1) "s" else ""),
+             if (n_blocks > 0) sprintf("%d malfunction/stall block%s%s", n_blocks, if (n_blocks != 1) "s" else "", glitch_details),
              if (n_range > 0) sprintf("%d out-of-range reading%s (valid range [%s, %s])", n_range,
                                      if (n_range != 1) "s" else "", res$valid_range[1L], res$valid_range[2L]))
   treat <- if (interpolate && res$spikes > 0 && n_blocks == 0) "interpolated" else "removed"
-  if (interpolate && res$spikes > 0 && n_range > 0) treat <- "spikes interpolated where possible; other flagged readings removed"
+  if (interpolate && res$spikes > 0 && (n_range > 0 || n_glitch > 0)) treat <- "spikes interpolated where possible; other flagged readings removed"
   data.frame(id = id, channel = ch, severity = res$severity,
              n_corrected = as.integer(res$n_corr), spikes = as.integer(res$spikes), blocks = as.integer(n_blocks),
              pct_affected = round(res$pct_affected, 3),
@@ -1103,6 +1220,7 @@
        removed = list(t = removed$x, y = removed$y),
        interp  = list(t = times[interp_idx],  y = v[interp_idx]),
        spans = spans, pct = res$pct_affected, n = res$n_corr, n_range = length(res$range_indices),
+       n_glitch = if (is.null(res$glitch_segments)) 0L else nrow(res$glitch_segments),
        label = .sensorLabel(ch))
 }
 
@@ -1191,7 +1309,8 @@
   plot(tp, tr$y, type = "n", axes = FALSE, xlab = "", ylab = pan$label, ylim = ylim,
        main = paste0(st$pre, pan$label, sprintf(" - %s anomal%s (%.1f%% affected)",
                      .formatNumber(pan$n), if (pan$n == 1) "y" else "ies", pan$pct),
-                     if (pan$n_range > 0) sprintf(" [%s out of range]", .formatNumber(pan$n_range))),
+                     if (pan$n_range > 0) sprintf(" [%s out of range]", .formatNumber(pan$n_range)),
+                     if (pan$n_glitch > 0) sprintf(" [%s glitch segments]", .formatNumber(pan$n_glitch))),
        cex.main = 0.92, cex.lab = 0.9)
   usr <- graphics::par("usr")
   for (sp in pan$spans) graphics::rect(sp[1], usr[3], sp[2], usr[4], col = "#e4181820", border = NA)   # block spans

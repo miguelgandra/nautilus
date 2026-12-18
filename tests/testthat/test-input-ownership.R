@@ -155,7 +155,7 @@ test_that("QC apply mode isolates clean, flagged and unsorted caller datasets", 
   expect_identical(.ownership_state(x), before)
 })
 
-test_that("regularization and deployment filtering own tables before sorting and clamping", {
+test_that("regularization and deployment filtering own tables before sorting", {
   x <- .ownership_tag(hz = 1)
   x[, datetime := datetime + rep(c(0, 0.1, -0.1, 0.2), length.out = .N)]
   x <- x[100:1]
@@ -171,7 +171,7 @@ test_that("regularization and deployment filtering own tables before sorting and
   window <- data.frame(ID = "OWN", start = min(x$datetime), end = max(x$datetime))
   out <- .ownership_quiet(filterDeploymentData(list(OWN = x), custom.deployment.times = window,
     min.deployment.hours = 0, plot = FALSE, verbose = FALSE))[[1]]
-  expect_equal(min(out$depth), 0)
+  expect_equal(min(out$depth), -3) # retain signed pressure data for subsequent sensor QC
   expect_identical(.ownership_state(x), before)
 })
 

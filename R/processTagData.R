@@ -33,6 +33,8 @@
 #'   `1`); `NULL` retains the original frequency. Movement metrics are calculated at the original
 #'   sampling frequency before downsampling, so accuracy is unaffected, but short transient events are
 #'   attenuated by the binning and may not be recoverable from the downsampled data.
+#'   Detailed console output reports the depth range of the returned data and, when downsampling
+#'   occurs, the native-resolution range before averaging.
 #'   Oxygen channels stay sparse. Bins with multiple finite oxygen observations take their mean,
 #'   and empty bins stay `NA`. The source readings, timestamps and QC flags remain in tag metadata.
 #' @param orientation.algorithm Method used to estimate body orientation. `"tilt_compass"` (default)
@@ -1299,17 +1301,14 @@ processTagData <- function(data,
       }
     }
 
-    # diagnostic: dynamic-acceleration and depth ranges (the headline motion outputs)
+    # Diagnostic: retain the native depth range so an output mean cannot silently hide an extreme.
+    native_depth_range <- NULL
     if (lvl >= 2L) {
       if (has_accel && any(is.finite(individual_data$vedba))) {
         vedba_r <- range(individual_data$vedba, na.rm = TRUE)           # VeDBA: rotation-invariant
         diag["motion"] <- sprintf("motion: VeDBA %.2f \u2013 %.2f g", vedba_r[1], vedba_r[2])
       }
-      if ("depth" %in% names(individual_data)) {
-        # .noNegZero: a residual few-cm-below-surface min otherwise prints as "-0" at 0 dp
-        dep_r <- .noNegZero(range(individual_data$depth, na.rm = TRUE), 0)
-        diag["depth"] <- sprintf("depth: %.0f \u2013 %.0f m", dep_r[1], dep_r[2])
-      }
+      if (any(is.finite(individual_data$depth))) native_depth_range <- range(individual_data$depth, finite = TRUE)
     }
 
     ############################################################################
@@ -1973,6 +1972,21 @@ processTagData <- function(data,
 
     # convert NaN to NA
     processed_data[, (names(processed_data)) := lapply(.SD, function(x) {x[is.nan(x)] <- NA; return(x)})]
+
+    if (lvl >= 2L && "depth" %in% names(processed_data)) {
+      if (any(is.finite(processed_data$depth))) {
+        output_range <- range(processed_data$depth, finite = TRUE)
+        if (sampling_rate < sampling_freq && !is.null(native_depth_range)) {
+          output_range <- .noNegZero(output_range, 1)
+          native_depth_range <- .noNegZero(native_depth_range, 1)
+          diag["depth"] <- sprintf("depth: %.1f \u2013 %.1f m (output; native %.1f \u2013 %.1f m before downsampling)",
+                                   output_range[1], output_range[2], native_depth_range[1], native_depth_range[2])
+        } else {
+          output_range <- .noNegZero(output_range, 0)
+          diag["depth"] <- sprintf("depth: %.0f \u2013 %.0f m", output_range[1], output_range[2])
+        }
+      } else diag["depth"] <- "depth: unavailable"
+    }
 
 
     # restore the original attributes

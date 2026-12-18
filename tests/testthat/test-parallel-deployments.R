@@ -1,4 +1,5 @@
-test_that("sequential logging matches all pre-refactor transcripts", {
+test_that("sequential logging matches the regression transcripts", {
+  # The original transcript baseline includes the intentional native/output depth reporting update.
   reference <- readRDS(test_path("fixtures", "parallel-logging-baseline.rds"))$cases
   raw <- .p_tag("LOG{A}", n = 2400L)
   processed <- suppressWarnings(processTagData(list("LOG{A}" = raw), downsample.to = NULL, verbose = 0))

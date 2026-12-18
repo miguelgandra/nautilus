@@ -101,7 +101,9 @@
 #' For records sampled above 1 Hz, depth is averaged to 1 Hz for change-point detection only: a
 #' deployment-scale transition is not resolved any better at higher rates, and the reduction keeps the
 #' search tractable on multi-day records. The returned data retain their original resolution and are
-#' trimmed using the detected boundaries.
+#' trimmed using the detected boundaries. Negative depth readings are treated as zero in the
+#' detection series only. The returned readings retain their signed values for subsequent physical
+#' range checks and pressure-sensor drift correction.
 #'
 #' ## Temperature corroboration
 #'
@@ -469,7 +471,7 @@ filterDeploymentData <- function(data,
     # skip NULL or empty elements in the list
     if (is.null(individual_data) || length(individual_data) == 0) next
 
-    # Own the table before sorting, clamping depth or migrating metadata.
+    # Own the table before sorting or migrating metadata.
     individual_data <- .workingTable(individual_data, owned = is_filepaths)
 
     # ensure the consolidated nautilus metadata is present (migrating legacy attrs)
@@ -482,9 +484,6 @@ filterDeploymentData <- function(data,
     discard_attrs <- c("row.names", "class", ".internal.selfref", "names")
     original_attributes <- attributes(individual_data)
     original_attributes <- original_attributes[!names(original_attributes) %in% discard_attrs]
-
-    # correct negative depths
-    individual_data[get(depth.col) < 0, (depth.col) := 0]
 
     # set default flags
     valid_dataset <- TRUE
@@ -550,7 +549,12 @@ filterDeploymentData <- function(data,
       cols_to_downsample <- unique(cols_to_downsample)
 
       # downsample to 1 Hz by rounding datetime to the nearest second and taking the mean value for each second
-      reduced_data <- individual_data[, lapply(cols_to_downsample, function(col) mean(get(col), na.rm = TRUE)),
+      # Clip negative readings only for boundary detection. The retained native depth must preserve
+      # pressure faults (e.g. -1000 m) and subtle surface offsets for QC and drift correction.
+      reduced_data <- individual_data[, lapply(cols_to_downsample, function(col) {
+        z <- get(col)
+        mean(if (col == depth.col) pmax(0, z) else z, na.rm = TRUE)
+      }),
                                       by = .(lubridate::floor_date(get(datetime.col)))]
 
       # correct the column names
@@ -571,6 +575,7 @@ filterDeploymentData <- function(data,
       if (use.temperature && temp.col %in% names(individual_data)) cols_to_keep <- c(cols_to_keep, temp.col)
       if (make_plots) cols_to_keep <- c(cols_to_keep, intersect(plot.metrics, names(individual_data)))
       reduced_data <- individual_data[, unique(cols_to_keep), with = FALSE]
+      data.table::set(reduced_data, j = depth.col, value = pmax(0, reduced_data[[depth.col]]))
 
     }
 

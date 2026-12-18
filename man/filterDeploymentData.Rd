@@ -155,7 +155,9 @@ left to the user to set.
 For records sampled above 1 Hz, depth is averaged to 1 Hz for change-point detection only: a
 deployment-scale transition is not resolved any better at higher rates, and the reduction keeps the
 search tractable on multi-day records. The returned data retain their original resolution and are
-trimmed using the detected boundaries.
+trimmed using the detected boundaries. Negative depth readings are treated as zero in the
+detection series only. The returned readings retain their signed values for subsequent physical
+range checks and pressure-sensor drift correction.
 }
 
 \subsection{Temperature corroboration}{
