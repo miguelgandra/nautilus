@@ -217,6 +217,27 @@
 
 # Additional shared time helpers
 
+#' Assign observations to left-closed time bins anchored to the first timestamp
+#' @keywords internal
+#' @noRd
+.downsampleBinTimes <- function(datetime, interval) {
+  seconds <- as.numeric(datetime)
+  position <- (seconds - seconds[1L]) / interval
+  nearest <- round(position)
+
+  # POSIXct stores absolute epoch seconds as doubles. Subtracting two rounded timestamps can
+  # introduce an error of one representable clock tick, enough for floor() to put an exact
+  # boundary sample in the previous bin. Include the round-off of the elapsed-time division,
+  # keeping the correction small relative to the bin width even for very fine bins.
+  clock_tick <- .Machine$double.eps * 2^floor(log2(max(1, abs(seconds), na.rm = TRUE)))
+  arithmetic_error <- 2 * .Machine$double.eps * max(1, abs(position), na.rm = TRUE)
+  tolerance <- min(0.25, clock_tick / interval + arithmetic_error)
+  boundary <- which(abs(position - nearest) <= tolerance)
+  position[boundary] <- nearest[boundary]
+
+  datetime[1L] + floor(position) * interval
+}
+
 #' Seconds-since-epoch for a user-supplied time column, or `NULL` if it is not a time at all.
 #'
 #' Elapsed-time arithmetic across the package assumes SECONDS. `as.numeric()` was applied blind, so a

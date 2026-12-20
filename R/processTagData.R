@@ -33,6 +33,8 @@
 #'   `1`); `NULL` retains the original frequency. Movement metrics are calculated at the original
 #'   sampling frequency before downsampling, so accuracy is unaffected, but short transient events are
 #'   attenuated by the binning and may not be recoverable from the downsampled data.
+#'   Bins are left-closed, right-open and anchored to the first timestamp. Boundary comparisons account
+#'   for timestamp precision, and only bins containing observations are emitted.
 #'   Detailed console output reports the depth range of the returned data and, when downsampling
 #'   occurs, the native-resolution range before averaging.
 #'   Oxygen channels stay sparse. Bins with multiple finite oxygen observations take their mean,
@@ -1855,10 +1857,9 @@ processTagData <- function(data,
         # convert the desired downsample rate to time interval in seconds
         downsample_interval <- 1 / downsample.to
 
-        # round datetime to the nearest downsample interval (seconds explicit, so the
-        # binning never depends on difftime's auto-chosen units)
-        first_time <- individual_data$datetime[1]
-        individual_data[, datetime := first_time + floor(as.numeric(datetime - first_time, units = "secs") / downsample_interval) * downsample_interval]
+        # Assign bins by elapsed time, correcting floating-point errors at exact boundaries.
+        data.table::set(individual_data, j = "datetime",
+                        value = .downsampleBinTimes(individual_data$datetime, downsample_interval))
 
         # define columns
         orientation_cols <- c("roll", "pitch", "heading")

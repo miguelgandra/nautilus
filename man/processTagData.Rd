@@ -40,6 +40,8 @@ its orientation metrics may otherwise be wrong without appearing so.}
 \code{1}); \code{NULL} retains the original frequency. Movement metrics are calculated at the original
 sampling frequency before downsampling, so accuracy is unaffected, but short transient events are
 attenuated by the binning and may not be recoverable from the downsampled data.
+Bins are left-closed, right-open and anchored to the first timestamp. Boundary comparisons account
+for timestamp precision, and only bins containing observations are emitted.
 Detailed console output reports the depth range of the returned data and, when downsampling
 occurs, the native-resolution range before averaging.
 Oxygen channels stay sparse. Bins with multiple finite oxygen observations take their mean,

@@ -154,6 +154,69 @@ test_that("downsampling to 1 Hz reduces rows and keeps pitch-offset provenance (
   expect_false(is.na(.proc_rec(out)$pitch_offset_deg))
 })
 
+test_that("regular timestamps enter the correct downsampling bins at present-day epoch times", {
+  t0 <- as.POSIXct("2026-12-12 19:50:46", tz = "UTC")
+  # Include both an integer rate ratio and a non-integer one. A fractional start time also
+  # exercises deployments whose sensor clock has been corrected by a fractional second.
+  for (rates in list(c(100L, 20L), c(60L, 7L))) {
+    native <- rates[1L]; target <- rates[2L]
+    origin <- t0 + if (native == 60L) 0.003456 else 0
+    sample <- seq_len(20L * native - 1L) - 1L
+    expected_bin <- (sample * target) %/% native
+    depth <- sample / 10
+    temp <- as.numeric(sample %% 5L == 0L)
+    tag <- buildTagData(data.frame(datetime = origin + sample / native, depth = depth, temp = temp),
+                        id = "REGULAR", verbose = FALSE)
+    out <- .run(tag, downsample.to = target, depth.drift = depthDriftControl(method = "none"))[[1L]]
+    expect_equal(nrow(out), length(unique(expected_bin)))
+    expect_equal(as.numeric(out$datetime), as.numeric(origin + unique(expected_bin) / target), tolerance = 0)
+    expect_equal(out$depth, round(as.numeric(tapply(depth, expected_bin, mean)), 2))
+    expect_equal(out$temp, round(as.numeric(tapply(temp, expected_bin, mean)), 2))
+    if (native == 100L) {
+      expect_equal(out$temp, c(rep(0.20, nrow(out) - 1L), 0.25))
+      expect_equal(nrow(out), 400L)
+    }
+  }
+})
+
+test_that("downsampling preserves genuine missing samples and empty time bins", {
+  t0 <- as.POSIXct("2026-12-12 19:50:46", tz = "UTC")
+  # Remove individual samples, two complete bins and a two-second recording gap. Their absence must
+  # never shift following samples as it would if downsampling were implemented as blocks of five rows.
+  samples <- setdiff(0:999, c(22L, 100:109, 245L, 500:699))
+  bins <- samples %/% 5L
+  depth <- samples / 10
+  depth[bins == 50L] <- NA_real_  # a present bin containing only missing depth measurements
+  tag <- buildTagData(data.frame(datetime = t0 + samples / 100, depth = depth, temp = samples),
+                      id = "GAPS", verbose = FALSE)
+  out <- .run(tag, downsample.to = 20, depth.drift = depthDriftControl(method = "none"))[[1L]]
+  expected_depth <- as.numeric(tapply(depth, bins, mean, na.rm = TRUE))
+  expected_depth[is.nan(expected_depth)] <- NA_real_
+  expect_equal(nrow(out), length(unique(bins)))
+  expect_equal(as.numeric(out$datetime), as.numeric(t0 + unique(bins) / 20), tolerance = 0)
+  expect_equal(out$depth, round(expected_depth, 2))
+  expect_equal(out$temp, round(as.numeric(tapply(samples, bins, mean)), 2))
+  expect_false(any(round(as.numeric(out$datetime - t0, units = "secs") * 20) %in% c(20L, 21L, 100:139)))
+})
+
+test_that("irregular timestamps retain their true elapsed-time bin membership", {
+  t0 <- as.POSIXct("2026-12-12 19:50:46", tz = "UTC") + 0.003456
+  samples <- 0:999
+  # Integer microseconds provide an independent reference, with genuine early/late samples
+  # immediately around output boundaries and a larger, off-grid displacement.
+  micros <- samples * 10000L
+  micros[c(6L, 11L, 16L, 21L, 23L)] <- micros[c(6L, 11L, 16L, 21L, 23L)] +
+    c(-1000L, 800L, -1L, 1L, 3000L)
+  bins <- micros %/% 50000L
+  tag <- buildTagData(data.frame(datetime = t0 + micros / 1e6, depth = samples, temp = samples / 10),
+                      id = "IRREGULAR", verbose = FALSE)
+  out <- .run(tag, downsample.to = 20, depth.drift = depthDriftControl(method = "none"))[[1L]]
+  expect_equal(as.numeric(out$datetime), as.numeric(t0 + unique(bins) / 20), tolerance = 0)
+  expect_equal(out$depth, round(as.numeric(tapply(samples, bins, mean)), 2))
+  expect_equal(out$temp, round(as.numeric(tapply(samples / 10, bins, mean)), 2))
+  expect_equal(out$depth[1:4], c(2.5, 7.5, 12.5, 17.5))
+})
+
 test_that("jerk is computed as the native-rate norm of d(accel)/dt and aggregated to the stored series", {
   # a clean full-rate run must carry a finite, non-negative jerk channel (g/s)
   out <- .run(list(A01 = .mk()), orientation.algorithm = "tilt_compass", downsample.to = NULL)$A01
