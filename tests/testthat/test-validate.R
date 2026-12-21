@@ -1,4 +1,4 @@
-# Tests for the internal validation helpers (R/validate.R) and verbosity normaliser.
+# Tests for the internal validation helpers (R/utils-validate.R) and verbosity normaliser.
 
 test_that(".assert_flag accepts a single logical and rejects everything else", {
   expect_invisible(nautilus:::.assert_flag(TRUE, "x"))

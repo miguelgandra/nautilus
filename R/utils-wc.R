@@ -94,6 +94,98 @@
        raw = raw)
 }
 
+# Fastloc snapshot parsing and capture linkage ----
+
+# Parse the repeated satellite fields from the same table used to import WC
+# positions. Snapshot IDs are local to the selected export on the tag.
+.wcFastlocRaw <- function(d, columns, capture, offset, clock_input, wc_time, count, bits) {
+  groups <- which(columns == "id")
+  if (!nrow(d) || !length(groups)) return(NULL)
+  ends <- c(groups[-1L] - 1L, length(columns))
+  measurements <- data.table::rbindlist(Map(function(first, last) {
+    segment <- seq.int(first, last)
+    field <- function(name) {
+      column <- match(name, columns[segment])
+      if (is.na(column)) return(rep(NA_real_, nrow(d)))
+      .asNumericSafe(d[[segment[column]]])
+    }
+    if (!"range" %in% columns[segment]) return(NULL)
+    prn <- field("id")
+    rows <- which(is.finite(prn) & prn > 0 & prn == trunc(prn))
+    data.table::data.table(snapshot_id = rows, prn = prn[rows], range = field("range")[rows],
+                           signal = field("signal")[rows], doppler = field("doppler")[rows], cnr = field("cnr")[rows])
+  }, groups, ends))
+  if (!nrow(measurements)) return(NULL)
+  ids <- seq_len(nrow(d))
+  snapshots <- data.table::data.table(snapshot_id = ids, capture_datetime = capture,
+    capture_count = count, time_offset_s = offset, clock_input = clock_input, range_bits = bits,
+    ambiguous = FALSE)
+
+  # A repeated capture with identical observations keeps one ID. Conflicting
+  # rows keep their measurements but are flagged for review before solving.
+  identity <- data.table::data.table(capture, count)
+  duplicates <- which(!is.na(capture) & (duplicated(identity) | duplicated(identity, fromLast = TRUE)))
+  if (length(duplicates)) {
+    keys <- paste(sprintf("%.9f", as.numeric(capture)), count)
+    group <- match(keys, keys)
+    sats <- split(measurements, measurements$snapshot_id)
+    for (rows in split(duplicates, group[duplicates])) {
+      first <- rows[1L]
+      sat_fields <- setdiff(names(measurements), "snapshot_id")
+      same <- vapply(rows, function(i) {
+        a <- sats[[as.character(first)]]
+        b <- sats[[as.character(i)]]
+        identical(bits[i], bits[first]) && identical(clock_input[i], clock_input[first]) &&
+          ((is.null(a) && is.null(b)) || (!is.null(a) && !is.null(b) &&
+            data.table::fsetequal(a[, sat_fields, with = FALSE], b[, sat_fields, with = FALSE])))
+      }, logical(1L))
+      if (all(same)) {
+        ids[rows] <- first
+        times <- unique(wc_time[rows][!is.na(wc_time[rows])])
+        wc_time[first] <- if (length(times) == 1L) times else .POSIXct(NA_real_, "UTC")
+      } else {
+        snapshots$ambiguous[rows] <- TRUE
+      }
+    }
+  }
+  keep <- which(ids == seq_along(ids))
+  measurements <- measurements[measurements$snapshot_id %in% keep, ]
+  data.table::setkeyv(measurements, "snapshot_id")
+  list(snapshots = snapshots[keep, ], measurements = measurements,
+       ids = ids, wc_time = wc_time[keep])
+}
+
+# Only a Locations fix from the same run with a uniquely corroborated WC clock
+# may take a capture ID. Plausible but uncertain matches are kept for review.
+.wcLinkFastloc <- function(raw, positions, locations_file) {
+  snapshots <- data.table::copy(raw$snapshots)
+  if (is.null(positions$snapshot_id)) data.table::set(positions, j = "snapshot_id", value = rep(NA_integer_, nrow(positions)))
+  if (!nrow(positions) || is.null(locations_file)) return(snapshots)
+  fallback <- which(positions$type %in% "FastGPS" & is.na(positions$snapshot_id) &
+                      positions$source_file %in% locations_file)
+  if (!length(fallback)) return(snapshots)
+  eligible <- which(!snapshots$snapshot_id %in% positions$snapshot_id & !snapshots$ambiguous)
+  if (!length(eligible)) return(snapshots)
+  time <- as.numeric(positions$datetime[fallback])
+  hits <- lapply(eligible, function(i) which(abs(as.numeric(raw$wc_time[i]) - time) <= 0.051))
+  count <- tabulate(as.integer(unlist(hits)), nbins = length(time))
+  for (j in seq_along(eligible)) {
+    i <- eligible[j]
+    hit <- hits[[j]]
+    if (length(hit) == 1L && count[hit] == 1L) {
+      data.table::set(positions, fallback[hit], "snapshot_id", snapshots$snapshot_id[i])
+    } else if (length(hit) || (is.na(raw$wc_time[i]) &&
+               any(abs(as.numeric(snapshots$clock_input[i]) - time) <= .fastlocMaxClockWindow + 0.051,
+                   na.rm = TRUE))) {
+      snapshots$ambiguous[i] <- TRUE
+    }
+  }
+  snapshots
+}
+
+
+# Export inventory and run selection ----
+
 .wcManifest <- function(path) {
   if (is.na(path)) return(list(time = NA_real_, label = NA_character_, file = NA_character_))
   lines <- tryCatch(readLines(path, n = 25L, warn = FALSE), error = function(e) character())
@@ -459,4 +551,310 @@
     fastloc = raw, notes = notes, files = unique(c(as.character(data$source_file), merged$paired_files,
       if (snapshots) run$fast$file)), snapshot_file = if (snapshots) run$fast$file,
     n_snapshot_rows = snapshots, n_fastloc = n_fast)
+}
+
+# Device identification and fix reporting ----
+
+#' Best-effort Wildlife Computers tag model from a `Summary.csv` in the WC directory (e.g. "MK10",
+#' "SPLASH", "MiniPAT", "SPOT"). Returns NULL if no Summary.csv is present or no model column is
+#' recognised, in which case the caller reports only the fix count.
+#' @keywords internal
+#' @noRd
+.wcModel <- function(wc_dir, files = NULL) {
+  if (is.null(wc_dir) || is.na(wc_dir) || !dir.exists(wc_dir)) return(NULL)
+  f <- files %||% list.files(wc_dir, pattern = "Summary\\.csv$", full.names = TRUE, ignore.case = TRUE)
+  if (!length(f)) return(NULL)
+  s <- tryCatch(data.table::fread(f[1], nrows = 1, showProgress = FALSE), error = function(e) NULL)
+  if (is.null(s) || !nrow(s)) return(NULL)
+  cand <- grep("^(instr|instrument|model|tag.?model|device|platform)$", names(s), ignore.case = TRUE, value = TRUE)
+  for (cc in cand) {
+    v <- as.character(s[[cc]][1])
+    # a literal "Unknown" in the Summary.csv counts as no instrument name (caller falls back to "WC")
+    if (length(v) && !is.na(v) && nzchar(trimws(v)) && !identical(tolower(trimws(v)), "unknown")) return(trimws(v))
+  }
+  NULL
+}
+
+#' Best-effort Wildlife Computers tag serial from the `.wch` archive filename in the WC directory
+#' (e.g. "PIN_01_17A0269.wch" -> "17A0269", "19U0836.wch" -> "19U0836"). The serial is the physical-tag
+#' identity (reused across redeployments), and unlike the Summary.csv model/PTT it is present on every
+#' deployment in practice, so it anchors the ancillary-tag label. Returns NULL when no `.wch` is found.
+#' @keywords internal
+#' @noRd
+.wcSerial <- function(wc_dir) {
+  if (is.null(wc_dir) || is.na(wc_dir) || !dir.exists(wc_dir)) return(NULL)
+  f <- list.files(wc_dir, pattern = "\\.wch$", full.names = FALSE, ignore.case = TRUE)
+  if (!length(f)) return(NULL)
+  b <- sub("\\.wch$", "", f[1], ignore.case = TRUE)
+  parts <- strsplit(b, "_", fixed = TRUE)[[1]]     # PIN_01_17A0269 -> last token is the serial
+  s <- trimws(parts[length(parts)])
+  if (nzchar(s)) s else NULL
+}
+
+#' Format the position-fix type breakdown for the verbose ancillary line: a single type collapses to
+#' "N <Type> fixes"; a mix reads "N fixes (a <T1>, b <T2>)". `types` is the position record's `type`
+#' column (User rows are already excluded upstream in `.readPositionsAncillary`).
+#' @keywords internal
+#' @noRd
+.fmtFixTypes <- function(types) {
+  types <- types[!is.na(types)]
+  n <- length(types)
+  plur <- if (n != 1L) "es" else ""
+  if (!n) return("0 fixes")
+  tab <- sort(table(types), decreasing = TRUE)
+  if (length(tab) == 1L) return(sprintf("%s %s fix%s", .formatLargeNumber(n), names(tab), plur))
+  parts <- paste(sprintf("%d %s", as.integer(tab), names(tab)), collapse = ", ")
+  sprintf("%s fix%s (%s)", .formatLargeNumber(n), plur, parts)
+}
+
+# Ancillary stream readers and clock alignment ----
+
+#' Read a co-deployed Wildlife Computers tag's ancillary streams
+#'
+#' @param locations_file Path to a WC `...Locations.csv` (or NA / nonexistent).
+#' @param archive_file Path to a WC `...-Archive.csv` (or NA / nonexistent); supplies the wet/dry signal
+#'   and the shared depth channel the clock alignment cross-correlates against.
+#' @return A list of typed ancillary records (possibly empty): `positions` (kind "positions" - the COMPLETE
+#'   fix history at its own cadence, never snapped to sensor rows) and `dry` (kind "events" -
+#'   transition-encoded wet/dry). `archive_file` rides along for the aligner.
+#' @keywords internal
+#' @noRd
+read_wc <- function(locations_file, archive_file, positions = .readPositionsAncillary(locations_file)) {
+  # tag the record by assignment, not `c(list(kind = ...), rec)`: prepending via c() silently drops the
+  # record's attributes (and class), so a reader that ever attaches one would lose it here without a word.
+  tag_kind <- function(rec, kind) { if (is.null(rec)) return(NULL); rec$kind <- kind; rec }
+
+  out <- list()
+  if (!is.null(positions)) out$positions <- tag_kind(positions, "positions")
+  dry <- .readDryAncillary(archive_file)
+  if (!is.null(dry)) out$dry <- tag_kind(dry, "events")
+  for (nm in names(out)) .validateAncillary(out[[nm]], nm)
+  attr(out, "archive_file") <- archive_file
+  out
+}
+
+
+#' Read the Wildlife Computers archival wet/dry ('Dry') signal into an ancillary metadata entry.
+#'
+#' The WC `...Archive.csv` carries a boolean `Dry` column (a sustained-dry interval means the tag was
+#' at the surface). Kept at native rate and transition-encoded in the tag metadata `ancillary` tier -
+#' independent surface evidence for the depth zero-offset drift correction, NOT a measurand channel.
+#'
+#' @param archive_file Path to a WC `...Archive.csv` (or NA / a nonexistent path).
+#' @return list(source, encoding, data = data.frame(datetime, dry)) for `meta$ancillary$dry`, or NULL
+#'   when the file is absent or has no usable `Dry` column.
+#' @keywords internal
+#' @noRd
+.readDryAncillary <- function(archive_file) {
+  if (is.null(archive_file) || is.na(archive_file) || !file.exists(archive_file)) return(NULL)
+  hdr <- tryCatch(names(data.table::fread(archive_file, nrows = 0, showProgress = FALSE)), error = function(e) NULL)
+  if (is.null(hdr) || !all(c("Time", "Dry") %in% hdr)) return(NULL)
+  d <- tryCatch(data.table::fread(archive_file, select = c("Time", "Dry"), showProgress = FALSE),
+                error = function(e) NULL)
+  if (is.null(d) || nrow(d) == 0) return(NULL)
+  # WC archive timestamps are UTC (native); config/event rows carry a blank Dry and are dropped here
+  t   <- as.POSIXct(d$Time, format = "%H:%M:%OS %d-%b-%Y", tz = "UTC")
+  dv  <- suppressWarnings(as.integer(d$Dry))
+  ok  <- !is.na(t) & !is.na(dv)
+  if (!any(ok)) return(NULL)
+  o   <- order(t[ok]); t <- t[ok][o]; dry <- (dv[ok] == 1L)[o]
+  enc <- .transitionEncode(t, dry)
+  list(source = "Wildlife Computers conductivity sensor", encoding = "transitions",
+       data = data.frame(datetime = enc$datetime, dry = enc$state))
+}
+
+#' Read the Wildlife Computers tracking-fix record (`...Locations.csv`) into an ancillary entry.
+#'
+#' The full tracking-fix history at its own cadence - NOT snapped to sensor rows and NOT trimmed to the
+#' recording window - so downstream analyses (tracks, maps, post-deployment drift) keep every fix. Carries
+#' the useful WC columns (type, quality). "User"-type rows (deploy/pop-up coordinates, held in
+#' meta$deployment) are excluded - they are not tracking fixes and inflate the record; the depth-drift
+#' correction ignores them regardless.
+#'
+#' @param locations_file Path to a WC `...Locations.csv` (or NA / a nonexistent path).
+#' @return list(source, data = data.frame(datetime, type, lon, lat, quality)) for
+#'   `meta$ancillary$positions`, or NULL when the file is absent or lacks the required columns.
+#' @keywords internal
+#' @noRd
+.readPositionsAncillary <- function(locations_file) {
+  if (is.null(locations_file) || is.na(locations_file) || !file.exists(locations_file)) return(NULL)
+  d <- .wcReadFixFile(locations_file, fast = FALSE)$positions
+  if (is.null(d) || !nrow(d)) return(NULL)
+  list(source = "Wildlife Computers Locations",
+       data = as.data.frame(d)[, c("datetime", "type", "lon", "lat", "quality")])
+}
+
+#' Read the low-rate depth trace from a Wildlife Computers archive (`...-Archive.csv`).
+#'
+#' The WC tag logs its own pressure (depth) at a low rate alongside the wet/dry signal. This shared
+#' physical channel - the same quantity the primary archival tag measures at high rate - is what lets
+#' \code{.estimateClockOffset()} recover the offset between the two devices' clocks. Config/event rows
+#' carry a blank Depth and are dropped here.
+#'
+#' @param archive_file Path to a WC `...-Archive.csv` (or NA / a nonexistent path).
+#' @return data.frame(t = numeric seconds since epoch, depth) sorted by time, or NULL when the file is
+#'   absent or lacks a usable Depth column.
+#' @keywords internal
+#' @noRd
+.readArchiveDepth <- function(archive_file) {
+  if (is.null(archive_file) || is.na(archive_file) || !file.exists(archive_file)) return(NULL)
+  hdr <- tryCatch(names(data.table::fread(archive_file, nrows = 0, showProgress = FALSE)), error = function(e) NULL)
+  if (is.null(hdr) || !all(c("Time", "Depth") %in% hdr)) return(NULL)
+  d <- tryCatch(data.table::fread(archive_file, select = c("Time", "Depth"), showProgress = FALSE),
+                error = function(e) NULL)
+  if (is.null(d) || nrow(d) == 0) return(NULL)
+  t  <- as.POSIXct(d$Time, format = "%H:%M:%OS %d-%b-%Y", tz = "UTC")   # WC archive timestamps are UTC
+  dp <- suppressWarnings(as.numeric(d$Depth))
+  ok <- is.finite(as.numeric(t)) & is.finite(dp)
+  if (!any(ok)) return(NULL)
+  o <- order(t[ok])
+  data.frame(t = as.numeric(t[ok])[o], depth = dp[ok][o])
+}
+
+#' Estimate the clock offset between two depth records by depth-vs-depth cross-correlation.
+#'
+#' Both series measure the same physical quantity (depth), so the lag that maximises their correlation
+#' is the offset between the devices' clocks. A single constant offset is estimated (drift is negligible
+#' in practice). The reference is `ref_*` (the primary tag); the returned `lag` is the value in seconds to
+#' \strong{add} to the `wc_*` (moving) timestamps to place them on the reference timeline. The search is
+#' coarse (10 s) then refined (1 s) over `[-max.lag, +max.lag]`.
+#'
+#' @param ref_t,ref_d Reference time (numeric seconds) and depth (the primary archival tag).
+#' @param wc_t,wc_d Moving time (numeric seconds) and depth (the Wildlife Computers archive).
+#' @param control A `nautilus_alignment` control (uses `max.lag`, `min.overlap`, `min.correlation`).
+#' @return list(status = "aligned"|"abstained", lag, correlation, correlation.unaligned, overlap.sec,
+#'   reason_code, reason). `lag` is present (best estimate) even on abstain for diagnostics.
+#' @keywords internal
+#' @noRd
+.estimateClockOffset <- function(ref_t, ref_d, wc_t, wc_d, control) {
+  abstain <- function(reason_code, reason, ...) {
+    c(list(status = "abstained", reason_code = reason_code, reason = reason), list(...))
+  }
+  okr <- is.finite(ref_t) & is.finite(ref_d); ref_t <- ref_t[okr]; ref_d <- ref_d[okr]
+  okw <- is.finite(wc_t)  & is.finite(wc_d);  wc_t  <- wc_t[okw];  wc_d  <- wc_d[okw]
+  if (length(ref_t) < 10L || length(wc_t) < 10L)
+    return(abstain("no_shared_depth_samples", "no shared depth samples"))
+
+  # overlap window shared by both records
+  lo <- max(min(ref_t), min(wc_t)); hi <- min(max(ref_t), max(wc_t))
+  overlap <- hi - lo
+  if (!is.finite(overlap) || overlap < control$min.overlap * 60)
+    return(abstain("insufficient_overlap",
+                   sprintf("depth overlap %s < %g min", .fmt_duration(max(overlap, 0)), control$min.overlap),
+                   overlap.sec = max(overlap, 0)))
+
+  # decimate a very dense reference (e.g. 100 Hz over days) so the one-off interpolation stays cheap;
+  # the target is only a ~1 Hz comparison grid, so a few hundred thousand reference points is ample
+  if (length(ref_t) > 5e5L) { idx <- unique(round(seq(1, length(ref_t), length.out = 5e5L)))
+                              ref_t <- ref_t[idx]; ref_d <- ref_d[idx] }
+  g   <- seq(lo, hi, by = 2)                                   # 1 Hz is overkill; 0.5 Hz grid
+  ref <- stats::approx(ref_t, ref_d, xout = g, rule = 2)$y
+  if (!any(is.finite(ref)) || stats::sd(ref, na.rm = TRUE) < 0.5)
+    return(abstain("flat_reference_depth", "reference depth too flat to align (no dives to lock onto)"))
+
+  corAt <- function(L) {
+    w <- stats::approx(wc_t + L, wc_d, xout = g, rule = 2)$y
+    suppressWarnings(stats::cor(ref, w, use = "complete.obs"))
+  }
+  span   <- control$max.lag
+  coarse <- seq(-span, span, by = 10)
+  cc     <- vapply(coarse, corAt, numeric(1))
+  if (!any(is.finite(cc))) return(abstain("degenerate_correlation", "degenerate cross-correlation"))
+  bi <- which.max(cc)
+  if (bi == 1L || bi == length(coarse))
+    return(abstain("search_edge", "best lag at search edge (increase alignment max.lag)",
+                   lag = coarse[bi], correlation = cc[bi], overlap.sec = overlap))
+  c0   <- coarse[bi]
+  fine <- seq(c0 - 9, c0 + 9, by = 1)
+  ccf  <- vapply(fine, corAt, numeric(1))
+  bestL <- fine[which.max(ccf)]; bestcor <- max(ccf, na.rm = TRUE)
+  cor0  <- corAt(0)
+  if (!is.finite(bestcor) || bestcor < control$min.correlation)
+    return(abstain("low_correlation",
+                   sprintf("peak correlation %.2f < %.2f", bestcor, control$min.correlation),
+                   lag = bestL, correlation = bestcor, correlation.unaligned = cor0, overlap.sec = overlap))
+  list(status = "aligned", lag = bestL, correlation = bestcor,
+       correlation.unaligned = cor0, overlap.sec = overlap,
+       reason_code = NA_character_, reason = NA_character_)
+}
+
+#' Align the Wildlife Computers ancillary streams onto the primary tag's clock.
+#'
+#' Reads the WC archive depth, estimates the constant clock offset against the primary tag's depth
+#' (\code{.estimateClockOffset}), and - when the estimate is trustworthy - shifts every WC-clock stream
+#' (`positions`, `dry`) by that offset so they share the primary tag's timeline. The primary sensor data
+#' is the reference and is never moved. Abstains (shifting nothing) whenever there is no shared depth
+#' channel or the evidence is too weak; the outcome is always recorded for provenance.
+#'
+#' @param sensor_data The assembled primary-tag data.table (needs `datetime` and `depth`).
+#' @param positions_anc,dry_anc The WC ancillary lists (or NULL) to be shifted in place.
+#' @param archive_file Path to the WC `...-Archive.csv` supplying the shared depth channel.
+#' @param control A `nautilus_alignment` control.
+#' @return list(positions_anc, dry_anc, info) where `info` is the provenance record stored in
+#'   `meta$ancillary$alignment`.
+#' @keywords internal
+#' @noRd
+.alignWCClocks <- function(sensor_data, positions_anc, dry_anc, archive_file, control) {
+  none <- function(status, reason_code, reason) list(positions_anc = positions_anc, dry_anc = dry_anc,
+    info = list(method = control$method, status = status, reason_code = reason_code, reason = reason,
+                offset.seconds = 0, correlation = NA_real_))
+  if (identical(control$method, "none"))
+    return(none("disabled", "alignment_disabled", "alignment method = none"))
+  if (is.null(positions_anc) && is.null(dry_anc))
+    return(none("abstained", "no_wc_streams", "no Wildlife Computers streams to align"))
+  if (is.null(sensor_data[["depth"]]) || !any(is.finite(sensor_data$depth)))
+    return(none("abstained", "primary_depth_missing", "primary tag has no depth channel"))
+  arch <- .readArchiveDepth(archive_file)
+  if (is.null(arch))
+    return(none("abstained", "no_archive_depth", "no shared depth channel in WC archive"))
+
+  est <- .estimateClockOffset(as.numeric(sensor_data$datetime), sensor_data$depth,
+                              arch$t, arch$depth, control)
+  info <- list(method = control$method, status = est$status,
+               reason_code = est$reason_code %||% NA_character_, reason = est$reason %||% NA_character_,
+               offset.seconds = if (identical(est$status, "aligned")) est$lag else 0,
+               correlation = est$correlation %||% NA_real_,
+               correlation.unaligned = est$correlation.unaligned %||% NA_real_,
+               overlap.seconds = est$overlap.sec %||% NA_real_)
+  if (!identical(est$status, "aligned")) return(c(list(positions_anc = positions_anc, dry_anc = dry_anc), list(info = info)))
+
+  # apply the shift to every WC-clock stream (constant offset preserves the dry transition structure)
+  shift <- est$lag
+  n_fix <- 0L
+  if (!is.null(positions_anc)) {
+    pos <- positions_anc$data
+    legacy <- if (is.null(pos$clock_basis)) rep(TRUE, nrow(pos)) else pos$clock_basis == "legacy_wc"
+    captured <- if (is.null(pos$capture_datetime)) rep(FALSE, nrow(pos)) else !is.na(pos$capture_datetime)
+    pos$datetime[legacy] <- pos$datetime[legacy] + shift
+    # Fit the capture time on the same clock as the archive. The corrected WC
+    # solution time stays untouched, even when the display/analysis time changes.
+    pos$datetime[captured] <- pos$capture_datetime[captured] + shift
+    if (!is.null(pos$clock_basis)) pos$clock_basis[legacy | captured] <- "primary"
+    if (!is.null(pos$timing_eligible)) pos$timing_eligible[captured] <- TRUE
+    n_fix <- sum(legacy | captured)
+    positions_anc$data <- pos[order(pos$datetime), , drop = FALSE]
+  }
+  if (!is.null(dry_anc))       dry_anc$data$datetime <- dry_anc$data$datetime + shift
+  info$n_fixes_shifted <- n_fix
+  list(positions_anc = positions_anc, dry_anc = dry_anc, info = info)
+}
+
+#' Report the clock-alignment outcome as one detailed-level line.
+#'
+#' @param info The `aln$info` provenance record from \code{.alignWCClocks}.
+#' @param lvl The resolved verbosity level.
+#' @keywords internal
+#' @noRd
+.reportAlignment <- function(info, lvl) {
+  if (is.null(info) || identical(info$status, "disabled")) return(invisible())
+  # nested (level-2) beneath the "ancillary tag" line, as the operation applied to that device's streams;
+  # an abstention is ALSO collected for the run summary independently, so the plain nested line is enough.
+  if (identical(info$status, "aligned")) {
+    .log_subdetail(lvl, "clock alignment: shifted streams by ",
+                sprintf("%+d s", as.integer(round(info$offset.seconds))),
+                " (cor = ", sprintf("%.2f", info$correlation), ")")
+  } else {
+    .log_subdetail(lvl, "clock alignment: not applied \u2014 ", info$reason)
+  }
+  invisible()
 }

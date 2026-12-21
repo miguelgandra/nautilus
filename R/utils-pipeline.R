@@ -308,6 +308,16 @@
 ## Canonical sensor channels ########################################################
 #####################################################################################
 
+#' Oxygen channels and their display labels
+#' @keywords internal
+#' @noRd
+.oxygenChannels <- function() c("oxygen", "oxygen_sat")
+
+.oxygenLabels <- function() {
+  c(oxygen = "Dissolved oxygen (\u00b5mol/L)", oxygen_sat = "Oxygen saturation (% air sat.)")
+}
+
+
 #' Canonical recognized sensor channel names
 #'
 #' @description Single source of truth for the sensor channels nautilus recognizes,

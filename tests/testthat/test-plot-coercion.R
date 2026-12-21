@@ -1,4 +1,5 @@
-# Shared coercion contract for user-supplied columns (.asNumericSafe / .asTimeSeconds, R/utils-plot.R).
+# Shared coercion contract for user-supplied columns (.asNumericSafe in R/utils-import.R and
+# .asTimeSeconds in R/utils-time.R).
 #
 # Every plotting function reads columns the USER named, so every one of them met the same two traps:
 # as.numeric() on a factor returns level CODES rather than values, and as.numeric() on a Date returns

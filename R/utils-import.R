@@ -1117,7 +1117,174 @@ read_little_leonardo <- function(folder,
        unit_notes = sprintf("timestamps synthesised from data_start + %g Hz (header)", hz))
 }
 
-# Wildlife Computers ancillary streams
+# TechnoSmart archival CSV reader ----
+
+#' Built-in mapping for the TechnoSmart archival CSV export
+#' @keywords internal
+#' @noRd
+.technoSmartMappings <- function() {
+  data.frame(
+    colname = c("Date", "Time", "X", "Y", "Z", "Temp. (\u00b0C)", "Press. (mBar)",
+                "MagX", "MagY", "MagZ"),
+    sensor = c("date", "time", "ax", "ay", "az", "temp", "depth", "mx", "my", "mz"),
+    units = c("", "", "g", "g", "g", "C", "mbar", "mG", "mG", "mG"),
+    stringsAsFactors = FALSE)
+}
+
+#' Match the TechnoSmart header and map its sensor channels
+#' @keywords internal
+#' @noRd
+.technoSmartProbe <- function(file, mapping, mapping_norm) {
+  header <- tryCatch({
+    line <- readLines(file, n = 1L, warn = FALSE)
+    if (!length(line)) return(NULL)
+    names(data.table::fread(text = paste0(line, "\n"), nrows = 0L, sep = ",", header = TRUE))
+  }, warning = function(w) NULL, error = function(e) NULL)
+  norm <- .normalizeHeader(header)
+  keys <- c("tag id", "date", "time")
+  if (!all(keys %in% norm)) return(NULL)
+  fm <- .buildFileMapping(header, mapping, mapping_norm)
+  if (!any(fm$sensor_name_out %in% .sensorChannels())) return(NULL)
+  list(file = file, header = header, norm = norm, mapping = fm,
+       source = stats::setNames(header[match(c(keys, "metadata"), norm)],
+                                c("tag_id", "date", "time", "metadata")))
+}
+
+#' Find the first location containing TechnoSmart exports
+#'
+#' Prefer the requested subdirectory, then the deployment root. The final tier allows a tag-specific
+#' immediate subdirectory (e.g. TS01) when a fleet uses different subdirectory names.
+#' @keywords internal
+#' @noRd
+.technoSmartDiscover <- function(folder, sensor.subdirectory, mapping = .technoSmartMappings()) {
+  locations <- unique(c(sensor.subdirectory, "."))
+  fallback <- setdiff(list.dirs(folder, full.names = FALSE, recursive = FALSE), locations)
+  norm <- .normalizeHeader(mapping$colname)
+  for (dirs in c(as.list(locations), list(fallback))) {
+    files <- unlist(lapply(dirs, function(dir) .listSensorCSVs(folder, dir)), use.names = FALSE)
+    probes <- lapply(files, .technoSmartProbe, mapping = mapping, mapping_norm = norm)
+    hits <- Filter(Negate(is.null), probes)
+    if (length(hits)) return(hits)
+  }
+  list()
+}
+
+.technoSmartConfirm <- function(folder, sensor.subdirectory) {
+  length(.technoSmartDiscover(folder, sensor.subdirectory)) > 0L
+}
+
+.technoSmartHasData <- function(folder, sensor.subdirectory) {
+  length(.listSensorCSVs(folder, ".")) > 0L ||
+    length(.listSensorCSVs(folder, sensor.subdirectory)) > 0L ||
+    .technoSmartConfirm(folder, sensor.subdirectory)
+}
+
+#' Read one TechnoSmart archival CSV into the canonical sensor frame
+#'
+#' Slow channels stay sparse on the acceleration clock. Logger events are import provenance with their
+#' original clock strings, so a duplicate event row can be removed from the sensor data independently.
+#' @return A primary reader result with `data` or a deployment-level failure `reason`.
+#' @keywords internal
+#' @noRd
+read_technosmart <- function(folder, sensor.subdirectory, import.mapping = NULL,
+                             required.sensors = NULL, timezone = "UTC", ambiguous = "error",
+                             exclude.channels = character(0)) {
+  fail <- function(reason) list(data = NULL, reason = reason)
+  defaults <- .technoSmartMappings()
+  custom_sources <- .normalizeHeader(import.mapping$colname)
+  mapping <- rbind(import.mapping, defaults[!.normalizeHeader(defaults$colname) %in% custom_sources, ])
+  hits <- .technoSmartDiscover(folder, sensor.subdirectory, mapping)
+  if (!length(hits)) return(fail("no CSV with a recognised TechnoSmart header and sensor columns"))
+  if (length(hits) > 1L) {
+    files <- vapply(hits, function(p) p$file, character(1))
+    return(fail(paste("multiple TechnoSmart CSV files found:", paste(files, collapse = ", "))))
+  }
+  p <- hits[[1L]]
+  filename <- basename(p$file)
+  fm <- p$mapping
+  if (anyDuplicated(p$norm) || anyDuplicated(fm$colname_in_csv))
+    return(fail(paste("duplicate column names or mappings in", filename)))
+
+  time_columns <- fm$sensor_name_out %in% c("date", "time", "datetime")
+  source_columns <- unname(p$source[!is.na(p$source)])
+  selected <- unique(c(fm$colname_in_csv, source_columns))
+  text_columns <- union(fm$colname_in_csv[time_columns], source_columns)
+  read_warning <- NULL
+  d <- tryCatch(withCallingHandlers(
+    data.table::fread(file = p$file, sep = ",", header = TRUE, select = selected,
+                      colClasses = list(character = text_columns, numeric = setdiff(selected, text_columns)),
+                      na.strings = c("NA", "", "NULL", "NaN", "-"),
+                      blank.lines.skip = TRUE, showProgress = FALSE),
+    warning = function(w) {
+      if (is.null(read_warning)) read_warning <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }), error = function(e) e)
+  if (inherits(d, "error")) return(fail(paste0("could not read ", filename, ": ", conditionMessage(d))))
+  if (!is.null(read_warning)) return(fail(paste0("could not read ", filename, ": ", read_warning)))
+  if (!nrow(d)) return(fail(paste("no sensor rows in", filename)))
+
+  tag_ids <- unique(trimws(d[[p$source[["tag_id"]]]]))
+  tag_ids <- tag_ids[!is.na(tag_ids) & nzchar(tag_ids)]
+  if (length(tag_ids) > 1L) return(fail(paste("multiple source Tag IDs in", filename)))
+  messages <- trimws(d[[p$source[["metadata"]]]])
+  event_rows <- which(!is.na(messages) & nzchar(messages))
+  events <- data.frame(date = d[[p$source[["date"]]]][event_rows],
+                       time = d[[p$source[["time"]]]][event_rows],
+                       message = messages[event_rows], stringsAsFactors = FALSE)
+  d <- d[, fm$colname_in_csv, with = FALSE]
+  data.table::setnames(d, fm$sensor_name_out)
+  d <- tryCatch(.addDatetime(d, fm, timezone, ambiguous), error = function(e) e)
+  if (inherits(d, "error"))
+    return(fail(paste0("invalid timestamps in ", filename, ": ", conditionMessage(d))))
+
+  clock <- attr(d, "nautilus.clock", exact = TRUE)
+  data.table::setattr(d, "nautilus.clock", NULL)
+  clock$sources <- stats::setNames(list(clock), p$file)
+  data.table::setorder(d, datetime)
+  dup <- duplicated(d$datetime)
+  if (any(dup)) d <- d[!dup]
+
+  channels <- intersect(.sensorChannels(), names(d))
+  excluded <- intersect(exclude.channels, channels)
+  present <- setdiff(channels, excluded)
+  unit_notes <- character(0)
+  for (channel in present) {
+    value <- d[[channel]]
+    if (!is.numeric(value) || any(is.infinite(value)))
+      return(fail(sprintf("invalid numeric values in %s (%s)", filename, channel)))
+    if (all(is.na(value))) {
+      present <- setdiff(present, channel)
+    } else {
+      from <- fm$original_units_map[match(channel, fm$sensor_name_out)]
+      # 100 mbar per dbar. Apply the same seawater approximation used by the other unit conversions.
+      converted <- if (from == "mbar") .convertUnits(value / 100, "dbar") else .convertUnits(value, from)
+      data.table::set(d, j = channel, value = as.numeric(converted))
+      if (from %in% c("mbar", "mG", "m/s2", "mrad/s", "deg/s")) {
+        unit_notes <- c(unit_notes, sprintf("%s from %s", channel, from))
+      }
+    }
+  }
+  missing <- setdiff(required.sensors, present)
+  if (length(missing)) return(fail(paste("missing required columns:", paste(missing, collapse = ", "))))
+  if (!length(present)) return(fail("no usable sensor channels were read"))
+  drop <- setdiff(names(d), c("datetime", present))
+  if (length(drop)) data.table::set(d, j = drop, value = NULL)
+
+  diagnostic <- .normalizeHeader(c("ADC (raw)", "Batt. V. (V)"))
+  unread <- p$header[!p$header %in% selected & !p$norm %in% diagnostic]
+  source_units <- data.frame(sensor = present,
+                             unit = fm$original_units_map[match(present, fm$sensor_name_out)],
+                             stringsAsFactors = FALSE)
+  list(data = d, reason = NULL, mapping = fm, selected_cols = .toUTF8(fm$colname_in_csv),
+       excluded = excluded, temp_status = attr(fm, "temp_status"), clock = clock,
+       recording_utc_offset = if (!is.na(clock$source_timezone)) .tzOffsetHours(timezone, d$datetime[1L]),
+       unit_notes = unit_notes,
+       unread_columns = if (length(unread)) paste0(filename, ": ", paste(.toUTF8(unread), collapse = ", ")),
+       export = list(format = "technosmart", file = p$file, tag_id = tag_ids, events = events,
+                     duplicates_removed = sum(dup), source_units = source_units))
+}
+
+# Ancillary stream interface
 
 #######################################################################################################
 # read_wc() / attachAncillary(): the ancillary axis ###################################################
@@ -1137,9 +1304,8 @@ read_little_leonardo <- function(folder,
 # receiver, a light logger) means a new reader plus, usually, an existing align strategy - and no change
 # to any primary reader, to buildTagData(), or to the alignment logic itself.
 #
-# Layout, matching read_cats(): this file holds the SEAM - the reader entry point and the attach - while the
-# low-level parsing/alignment helpers it calls (.readPositionsAncillary(), .readDryAncillary(),
-# .alignWCClocks(), .estimateClockOffset()) stay beside their CATS counterparts in importTagData.R.
+# This module holds the generic ancillary record validation and attachment interface. The WC reader
+# and its device-specific parsing and alignment helpers are grouped in R/utils-wc.R.
 #
 # `kind` is TRANSPORT metadata used to dispatch the attach; it is deliberately NOT stored. What lands in
 # `meta$ancillary$<name>` keeps the exact shape downstream already reads (processTagData()'s depth-drift
@@ -1163,31 +1329,6 @@ read_little_leonardo <- function(folder,
              "i" = "Supported: {.val {c('positions', 'events', 'channel')}}."))
   }
   invisible(TRUE)
-}
-
-
-#' Read a co-deployed Wildlife Computers tag's ancillary streams
-#'
-#' @param locations_file Path to a WC `...Locations.csv` (or NA / nonexistent).
-#' @param archive_file Path to a WC `...-Archive.csv` (or NA / nonexistent); supplies the wet/dry signal
-#'   and the shared depth channel the clock alignment cross-correlates against.
-#' @return A list of typed ancillary records (possibly empty): `positions` (kind "positions" - the COMPLETE
-#'   fix history at its own cadence, never snapped to sensor rows) and `dry` (kind "events" -
-#'   transition-encoded wet/dry). `archive_file` rides along for the aligner.
-#' @keywords internal
-#' @noRd
-read_wc <- function(locations_file, archive_file, positions = .readPositionsAncillary(locations_file)) {
-  # tag the record by assignment, not `c(list(kind = ...), rec)`: prepending via c() silently drops the
-  # record's attributes (and class), so a reader that ever attaches one would lose it here without a word.
-  tag_kind <- function(rec, kind) { if (is.null(rec)) return(NULL); rec$kind <- kind; rec }
-
-  out <- list()
-  if (!is.null(positions)) out$positions <- tag_kind(positions, "positions")
-  dry <- .readDryAncillary(archive_file)
-  if (!is.null(dry)) out$dry <- tag_kind(dry, "events")
-  for (nm in names(out)) .validateAncillary(out[[nm]], nm)
-  attr(out, "archive_file") <- archive_file
-  out
 }
 
 
@@ -1726,6 +1867,160 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   invisible(NULL)
 }
 
+# CEiiA oxygen CSV and clock helpers ----
+
+.oxygenDiagnostics <- function(header) {
+  keys <- c(status = "Oxygen status", phase = "Oxygen (dphi - m\u00ba)",
+            signal_mv = "Oxygen signal intensity (mV)", ambient_mv = "Oxygen ambient light (mV)")
+  cols <- stats::setNames(header[match(.normalizeHeader(keys), .normalizeHeader(header))], names(keys))
+  cols[!is.na(cols)]
+}
+
+#' Identify the layout in which a failed optode can omit four fields mid-record
+#' @keywords internal
+#' @noRd
+.isCEiiALiteOxygen <- function(header) {
+  expected <- c("Date", "Bat (V)", "Bat (%)", "Ax (g)", "Ay (g)", "Az (g)",
+                "Gx (\u00b0/s)", "Gy (\u00b0/s)", "Gz (\u00b0/s)", "Mx (\u00b5T)", "My (\u00b5T)", "Mz (\u00b5T)",
+                "Velocity (ticks/s)", "Oxygen (umol/L)", "Oxygen (% air sat.)",
+                "Oxygen (dphi - m\u00ba)", "Oxygen status", "Oxygen signal intensity (mV)",
+                "Oxygen ambient light (mV)", "Pressure (bar)", "Temperature (\u00baC)", "Depth (m)")
+  identical(.normalizeHeader(header), .normalizeHeader(expected))
+}
+
+#' Normalise the compact CEiiA device clock before standard calendar and zone checks
+#' @keywords internal
+#' @noRd
+.normalizeCEiiAClock <- function(x) {
+  x <- trimws(x)
+  compact <- grepl("^[0-9]{2}/[0-9]{1,2}/[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}:[0-9]{3}$", x)
+  if (!any(compact)) return(x)
+  date <- sub(" .*", "", x[compact])
+  days <- unique(date)
+  fields <- matrix(as.integer(unlist(strsplit(days, "/", fixed = TRUE))), ncol = 3L, byrow = TRUE)
+  iso <- sprintf("20%02d-%02d-%02d", fields[, 1L], fields[, 2L], fields[, 3L])
+  time <- sub("^[^ ]+ ", "", x[compact])
+  x[compact] <- paste(iso[match(date, days)], sub(":([0-9]{3})$", ".\\1", time))
+  x
+}
+
+#' Repair isolated missing second carries, with both neighbouring samples as evidence
+#' @keywords internal
+#' @noRd
+.repairCEiiACarries <- function(time) {
+  epoch <- as.numeric(time)
+  backwards <- which(diff(epoch) < 0) + 1L
+  i <- backwards[backwards < length(epoch)]
+  # A :000 reading was emitted with the previous second. Adding exactly one second must put
+  # it between two normal 20 Hz intervals. Keep less determinate clock jumps for review.
+  before <- epoch[i] + 1 - epoch[i - 1L]
+  after <- epoch[i + 1L] - epoch[i] - 1
+  repair <- i[epoch[i] == floor(epoch[i]) & before >= 0.02 & before <= 0.08 &
+                after >= 0.02 & after <= 0.08 & floor(epoch[i - 1L]) == epoch[i]]
+  time[repair] <- time[repair] + 1
+  list(datetime = time, repaired = repair, other = length(backwards) - length(repair))
+}
+
+#' Disambiguate short LITE rows in a bounded-memory pass before selecting columns
+#' @keywords internal
+#' @noRd
+.prepareCEiiAOxygenCSV <- function(path, output) {
+  src <- file(path, "rb")
+  on.exit(close(src), add = TRUE)
+  dst <- file(output, "wb")
+  on.exit(close(dst), add = TRUE)
+  writeLines(readLines(src, n = 1L, warn = FALSE), dst, useBytes = TRUE)
+  offset <- 1L
+  n_repaired <- 0L
+  repeat {
+    lines <- readLines(src, n = 100000L, warn = FALSE)
+    if (!length(lines)) break
+    short <- which(nzchar(lines) & !grepl("^(?:[^,]*,){21}[^,]*$", lines, perl = TRUE, useBytes = TRUE))
+    for (i in short) {
+      # The extra character preserves the last field when the row ends in a delimiter.
+      fields <- strsplit(paste0(lines[i], "~"), ",", fixed = TRUE)[[1L]]
+      n <- length(fields)
+      fields[n] <- sub("~$", "", fields[n])
+      if (n == 18L && identical(fields[14:15], c("NaN", "NaN")) && all(nzchar(fields[16:18]))) {
+        # Firmware omits phase, status, signal and ambient fields on a peripheral failure.
+        fields <- c(fields[1:15], rep("", 4L), fields[16:18])
+      } else if ((n == 19L && all(!nzchar(fields[14:19]))) ||
+                 (n == 15L && identical(fields[14:15], c("NaN", "NaN")))) {
+        fields <- c(fields, rep("", 22L - n))
+      } else {
+        stop(sprintf("unrecognised CEiiA row layout on line %d (%d fields)", offset + i, n), call. = FALSE)
+      }
+      lines[i] <- paste(fields, collapse = ",")
+    }
+    writeLines(lines, dst, useBytes = TRUE)
+    offset <- offset + length(lines)
+    n_repaired <- n_repaired + length(short)
+  }
+  n_repaired
+}
+
+#' Read selected sensor and optode diagnostic columns from a logger CSV
+#' @keywords internal
+#' @noRd
+.readMappedSensorCSV <- function(path, selected, classes, lite, oxygen) {
+  repaired <- 0L
+  if (lite) {
+    tmp <- tempfile(fileext = ".csv")
+    on.exit(unlink(tmp), add = TRUE)
+    repaired <- .prepareCEiiAOxygenCSV(path, tmp)
+    path <- tmp
+  }
+  read_warning <- NULL
+  data <- withCallingHandlers(
+    data.table::fread(file = path, select = selected, colClasses = classes, showProgress = FALSE,
+                      na.strings = c("NA", "", "NULL", "NaN", "-")),
+    warning = function(w) {
+      if (is.null(read_warning)) read_warning <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    })
+  if (oxygen && !is.null(read_warning)) stop(read_warning, call. = FALSE)
+  list(data = data, repaired = repaired)
+}
+
+#' Retain device readings and diagnostics independently of the analysis columns
+#' @keywords internal
+#' @noRd
+.collectOxygenSamples <- function(d, mapping, diagnostics, raw_clock, path, lite) {
+  channels <- intersect(.oxygenChannels(), names(d))
+  sources <- c(channels, unname(diagnostics))
+  for (name in sources) {
+    if (!is.numeric(d[[name]])) stop(paste("non-numeric oxygen field:", name), call. = FALSE)
+  }
+  rows <- which(Reduce(`|`, lapply(sources, function(name) !is.na(d[[name]]))))
+  if (!length(rows)) return(NULL)
+  samples <- data.table::data.table(datetime = d$datetime[rows], clock_text = raw_clock[rows],
+                                    source_file = basename(path), source_row = rows + 1L)
+  for (name in names(diagnostics)) data.table::set(samples, j = name, value = d[[diagnostics[[name]]]][rows])
+  status <- samples$status
+  known_code <- if (is.null(status)) rep(FALSE, length(rows)) else
+    is.finite(status) & status >= 0 & status <= .Machine$integer.max & status == floor(status)
+  # The LITE samples containing these Pico-O2 error flags also contain the failure sentinel.
+  # Preserve all raw codes. In particular, warning codes (e.g. low signal) remain reviewable.
+  status_error <- rep(FALSE, length(rows))
+  if (lite && any(known_code))
+    status_error[known_code] <- bitwAnd(as.integer(status[known_code]), 4L + 16L) != 0L
+  bad <- status_error
+  for (channel in channels) {
+    raw <- d[[channel]][rows]
+    unit <- as.character(mapping$original_units_map[match(channel, mapping$sensor_name_out)])
+    data.table::set(samples, j = paste0(channel, "_raw"), value = raw)
+    data.table::set(samples, j = paste0(channel, "_source_unit"), value = rep(unit, length(rows)))
+    invalid <- is.infinite(raw) | (!is.na(raw) & raw < 0)
+    bad <- bad | invalid
+    if (channel == "oxygen") raw <- .convertUnits(raw, unit)
+    raw[invalid | status_error] <- NA_real_
+    data.table::set(d, i = rows, j = channel, value = as.numeric(raw))
+  }
+  flagged <- if (is.null(status)) rep(FALSE, length(rows)) else !is.na(status) & (!known_code | status != 0)
+  samples[, quality := ifelse(bad, "invalid", ifelse(flagged, "flagged", ifelse(known_code, "ok", "unreported")))]
+  list(rows = rows, data = samples)
+}
+
 ################################################################################
 # Internal helpers for sidecar ingestion #######################################
 ################################################################################
@@ -1880,6 +2175,22 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
        device = list(), logging = NULL, sample_rate = sr, calibration = NULL)
 }
 
+#' Read the metadata CSV emitted beside a CEiiA export
+#' @keywords internal
+#' @noRd
+.readCEiiAResume <- function(path) {
+  r <- tryCatch({
+    text <- paste(c(readLines(path, n = 2L, warn = FALSE), ""), collapse = "\n")
+    utils::read.csv(text = text, nrows = 1L, fill = TRUE, check.names = FALSE, colClasses = "character")
+  }, error = function(e) NULL)
+  if (is.null(r) || !all(c("utc", "sampleRate", "sensorStatus") %in% names(r))) return(NULL)
+  row <- if (nrow(r)) as.list(r[1L, , drop = FALSE]) else list()
+  keys <- c("utc", "sampleRate", "sensorStatus", "beginDate", "endDate", "duration", "endStatus")
+  list(source = path, source_type = "ceiia_resume_csv", device = list(), logging = NULL,
+       sample_rate = if (length(row)) suppressWarnings(as.numeric(row$sampleRate)) else NA_real_,
+       calibration = NULL, export = row[intersect(keys, names(row))])
+}
+
 #' Read the sidecar paired with a sensor CSV
 #'
 #' Looks for a sibling `<basename>.txt` (CATS mini-diary metadata) and, failing
@@ -1917,282 +2228,6 @@ attachAncillary <- function(data, anc, align, strategy = "depth-xcorr") {
   invisible(NULL)
 }
 
-#' Best-effort Wildlife Computers tag model from a `Summary.csv` in the WC directory (e.g. "MK10",
-#' "SPLASH", "MiniPAT", "SPOT"). Returns NULL if no Summary.csv is present or no model column is
-#' recognised, in which case the caller reports only the fix count.
-#' @keywords internal
-#' @noRd
-.wcModel <- function(wc_dir, files = NULL) {
-  if (is.null(wc_dir) || is.na(wc_dir) || !dir.exists(wc_dir)) return(NULL)
-  f <- files %||% list.files(wc_dir, pattern = "Summary\\.csv$", full.names = TRUE, ignore.case = TRUE)
-  if (!length(f)) return(NULL)
-  s <- tryCatch(data.table::fread(f[1], nrows = 1, showProgress = FALSE), error = function(e) NULL)
-  if (is.null(s) || !nrow(s)) return(NULL)
-  cand <- grep("^(instr|instrument|model|tag.?model|device|platform)$", names(s), ignore.case = TRUE, value = TRUE)
-  for (cc in cand) {
-    v <- as.character(s[[cc]][1])
-    # a literal "Unknown" in the Summary.csv counts as no instrument name (caller falls back to "WC")
-    if (length(v) && !is.na(v) && nzchar(trimws(v)) && !identical(tolower(trimws(v)), "unknown")) return(trimws(v))
-  }
-  NULL
-}
-
-#' Best-effort Wildlife Computers tag serial from the `.wch` archive filename in the WC directory
-#' (e.g. "PIN_01_17A0269.wch" -> "17A0269", "19U0836.wch" -> "19U0836"). The serial is the physical-tag
-#' identity (reused across redeployments), and unlike the Summary.csv model/PTT it is present on every
-#' deployment in practice, so it anchors the ancillary-tag label. Returns NULL when no `.wch` is found.
-#' @keywords internal
-#' @noRd
-.wcSerial <- function(wc_dir) {
-  if (is.null(wc_dir) || is.na(wc_dir) || !dir.exists(wc_dir)) return(NULL)
-  f <- list.files(wc_dir, pattern = "\\.wch$", full.names = FALSE, ignore.case = TRUE)
-  if (!length(f)) return(NULL)
-  b <- sub("\\.wch$", "", f[1], ignore.case = TRUE)
-  parts <- strsplit(b, "_", fixed = TRUE)[[1]]     # PIN_01_17A0269 -> last token is the serial
-  s <- trimws(parts[length(parts)])
-  if (nzchar(s)) s else NULL
-}
-
-#' Format the position-fix type breakdown for the verbose ancillary line: a single type collapses to
-#' "N <Type> fixes"; a mix reads "N fixes (a <T1>, b <T2>)". `types` is the position record's `type`
-#' column (User rows are already excluded upstream in `.readPositionsAncillary`).
-#' @keywords internal
-#' @noRd
-.fmtFixTypes <- function(types) {
-  types <- types[!is.na(types)]
-  n <- length(types)
-  plur <- if (n != 1L) "es" else ""
-  if (!n) return("0 fixes")
-  tab <- sort(table(types), decreasing = TRUE)
-  if (length(tab) == 1L) return(sprintf("%s %s fix%s", .formatLargeNumber(n), names(tab), plur))
-  parts <- paste(sprintf("%d %s", as.integer(tab), names(tab)), collapse = ", ")
-  sprintf("%s fix%s (%s)", .formatLargeNumber(n), plur, parts)
-}
-
-#' Read the Wildlife Computers archival wet/dry ('Dry') signal into an ancillary metadata entry.
-#'
-#' The WC `...Archive.csv` carries a boolean `Dry` column (a sustained-dry interval means the tag was
-#' at the surface). Kept at native rate and transition-encoded in the tag metadata `ancillary` tier -
-#' independent surface evidence for the depth zero-offset drift correction, NOT a measurand channel.
-#'
-#' @param archive_file Path to a WC `...Archive.csv` (or NA / a nonexistent path).
-#' @return list(source, encoding, data = data.frame(datetime, dry)) for `meta$ancillary$dry`, or NULL
-#'   when the file is absent or has no usable `Dry` column.
-#' @keywords internal
-#' @noRd
-.readDryAncillary <- function(archive_file) {
-  if (is.null(archive_file) || is.na(archive_file) || !file.exists(archive_file)) return(NULL)
-  hdr <- tryCatch(names(data.table::fread(archive_file, nrows = 0, showProgress = FALSE)), error = function(e) NULL)
-  if (is.null(hdr) || !all(c("Time", "Dry") %in% hdr)) return(NULL)
-  d <- tryCatch(data.table::fread(archive_file, select = c("Time", "Dry"), showProgress = FALSE),
-                error = function(e) NULL)
-  if (is.null(d) || nrow(d) == 0) return(NULL)
-  # WC archive timestamps are UTC (native); config/event rows carry a blank Dry and are dropped here
-  t   <- as.POSIXct(d$Time, format = "%H:%M:%OS %d-%b-%Y", tz = "UTC")
-  dv  <- suppressWarnings(as.integer(d$Dry))
-  ok  <- !is.na(t) & !is.na(dv)
-  if (!any(ok)) return(NULL)
-  o   <- order(t[ok]); t <- t[ok][o]; dry <- (dv[ok] == 1L)[o]
-  enc <- .transitionEncode(t, dry)
-  list(source = "Wildlife Computers conductivity sensor", encoding = "transitions",
-       data = data.frame(datetime = enc$datetime, dry = enc$state))
-}
-
-#' Read the Wildlife Computers tracking-fix record (`...Locations.csv`) into an ancillary entry.
-#'
-#' The full tracking-fix history at its own cadence - NOT snapped to sensor rows and NOT trimmed to the
-#' recording window - so downstream analyses (tracks, maps, post-deployment drift) keep every fix. Carries
-#' the useful WC columns (type, quality). "User"-type rows (deploy/pop-up coordinates, held in
-#' meta$deployment) are excluded - they are not tracking fixes and inflate the record; the depth-drift
-#' correction ignores them regardless.
-#'
-#' @param locations_file Path to a WC `...Locations.csv` (or NA / a nonexistent path).
-#' @return list(source, data = data.frame(datetime, type, lon, lat, quality)) for
-#'   `meta$ancillary$positions`, or NULL when the file is absent or lacks the required columns.
-#' @keywords internal
-#' @noRd
-.readPositionsAncillary <- function(locations_file) {
-  if (is.null(locations_file) || is.na(locations_file) || !file.exists(locations_file)) return(NULL)
-  d <- .wcReadFixFile(locations_file, fast = FALSE)$positions
-  if (is.null(d) || !nrow(d)) return(NULL)
-  list(source = "Wildlife Computers Locations",
-       data = as.data.frame(d)[, c("datetime", "type", "lon", "lat", "quality")])
-}
-
-#' Read the low-rate depth trace from a Wildlife Computers archive (`...-Archive.csv`).
-#'
-#' The WC tag logs its own pressure (depth) at a low rate alongside the wet/dry signal. This shared
-#' physical channel - the same quantity the primary archival tag measures at high rate - is what lets
-#' \code{.estimateClockOffset()} recover the offset between the two devices' clocks. Config/event rows
-#' carry a blank Depth and are dropped here.
-#'
-#' @param archive_file Path to a WC `...-Archive.csv` (or NA / a nonexistent path).
-#' @return data.frame(t = numeric seconds since epoch, depth) sorted by time, or NULL when the file is
-#'   absent or lacks a usable Depth column.
-#' @keywords internal
-#' @noRd
-.readArchiveDepth <- function(archive_file) {
-  if (is.null(archive_file) || is.na(archive_file) || !file.exists(archive_file)) return(NULL)
-  hdr <- tryCatch(names(data.table::fread(archive_file, nrows = 0, showProgress = FALSE)), error = function(e) NULL)
-  if (is.null(hdr) || !all(c("Time", "Depth") %in% hdr)) return(NULL)
-  d <- tryCatch(data.table::fread(archive_file, select = c("Time", "Depth"), showProgress = FALSE),
-                error = function(e) NULL)
-  if (is.null(d) || nrow(d) == 0) return(NULL)
-  t  <- as.POSIXct(d$Time, format = "%H:%M:%OS %d-%b-%Y", tz = "UTC")   # WC archive timestamps are UTC
-  dp <- suppressWarnings(as.numeric(d$Depth))
-  ok <- is.finite(as.numeric(t)) & is.finite(dp)
-  if (!any(ok)) return(NULL)
-  o <- order(t[ok])
-  data.frame(t = as.numeric(t[ok])[o], depth = dp[ok][o])
-}
-
-#' Estimate the clock offset between two depth records by depth-vs-depth cross-correlation.
-#'
-#' Both series measure the same physical quantity (depth), so the lag that maximises their correlation
-#' is the offset between the devices' clocks. A single constant offset is estimated (drift is negligible
-#' in practice). The reference is `ref_*` (the primary tag); the returned `lag` is the value in seconds to
-#' \strong{add} to the `wc_*` (moving) timestamps to place them on the reference timeline. The search is
-#' coarse (10 s) then refined (1 s) over `[-max.lag, +max.lag]`.
-#'
-#' @param ref_t,ref_d Reference time (numeric seconds) and depth (the primary archival tag).
-#' @param wc_t,wc_d Moving time (numeric seconds) and depth (the Wildlife Computers archive).
-#' @param control A `nautilus_alignment` control (uses `max.lag`, `min.overlap`, `min.correlation`).
-#' @return list(status = "aligned"|"abstained", lag, correlation, correlation.unaligned, overlap.sec,
-#'   reason_code, reason). `lag` is present (best estimate) even on abstain for diagnostics.
-#' @keywords internal
-#' @noRd
-.estimateClockOffset <- function(ref_t, ref_d, wc_t, wc_d, control) {
-  abstain <- function(reason_code, reason, ...) {
-    c(list(status = "abstained", reason_code = reason_code, reason = reason), list(...))
-  }
-  okr <- is.finite(ref_t) & is.finite(ref_d); ref_t <- ref_t[okr]; ref_d <- ref_d[okr]
-  okw <- is.finite(wc_t)  & is.finite(wc_d);  wc_t  <- wc_t[okw];  wc_d  <- wc_d[okw]
-  if (length(ref_t) < 10L || length(wc_t) < 10L)
-    return(abstain("no_shared_depth_samples", "no shared depth samples"))
-
-  # overlap window shared by both records
-  lo <- max(min(ref_t), min(wc_t)); hi <- min(max(ref_t), max(wc_t))
-  overlap <- hi - lo
-  if (!is.finite(overlap) || overlap < control$min.overlap * 60)
-    return(abstain("insufficient_overlap",
-                   sprintf("depth overlap %s < %g min", .fmt_duration(max(overlap, 0)), control$min.overlap),
-                   overlap.sec = max(overlap, 0)))
-
-  # decimate a very dense reference (e.g. 100 Hz over days) so the one-off interpolation stays cheap;
-  # the target is only a ~1 Hz comparison grid, so a few hundred thousand reference points is ample
-  if (length(ref_t) > 5e5L) { idx <- unique(round(seq(1, length(ref_t), length.out = 5e5L)))
-                              ref_t <- ref_t[idx]; ref_d <- ref_d[idx] }
-  g   <- seq(lo, hi, by = 2)                                   # 1 Hz is overkill; 0.5 Hz grid
-  ref <- stats::approx(ref_t, ref_d, xout = g, rule = 2)$y
-  if (!any(is.finite(ref)) || stats::sd(ref, na.rm = TRUE) < 0.5)
-    return(abstain("flat_reference_depth", "reference depth too flat to align (no dives to lock onto)"))
-
-  corAt <- function(L) {
-    w <- stats::approx(wc_t + L, wc_d, xout = g, rule = 2)$y
-    suppressWarnings(stats::cor(ref, w, use = "complete.obs"))
-  }
-  span   <- control$max.lag
-  coarse <- seq(-span, span, by = 10)
-  cc     <- vapply(coarse, corAt, numeric(1))
-  if (!any(is.finite(cc))) return(abstain("degenerate_correlation", "degenerate cross-correlation"))
-  bi <- which.max(cc)
-  if (bi == 1L || bi == length(coarse))
-    return(abstain("search_edge", "best lag at search edge (increase alignment max.lag)",
-                   lag = coarse[bi], correlation = cc[bi], overlap.sec = overlap))
-  c0   <- coarse[bi]
-  fine <- seq(c0 - 9, c0 + 9, by = 1)
-  ccf  <- vapply(fine, corAt, numeric(1))
-  bestL <- fine[which.max(ccf)]; bestcor <- max(ccf, na.rm = TRUE)
-  cor0  <- corAt(0)
-  if (!is.finite(bestcor) || bestcor < control$min.correlation)
-    return(abstain("low_correlation",
-                   sprintf("peak correlation %.2f < %.2f", bestcor, control$min.correlation),
-                   lag = bestL, correlation = bestcor, correlation.unaligned = cor0, overlap.sec = overlap))
-  list(status = "aligned", lag = bestL, correlation = bestcor,
-       correlation.unaligned = cor0, overlap.sec = overlap,
-       reason_code = NA_character_, reason = NA_character_)
-}
-
-#' Align the Wildlife Computers ancillary streams onto the primary tag's clock.
-#'
-#' Reads the WC archive depth, estimates the constant clock offset against the primary tag's depth
-#' (\code{.estimateClockOffset}), and - when the estimate is trustworthy - shifts every WC-clock stream
-#' (`positions`, `dry`) by that offset so they share the primary tag's timeline. The primary sensor data
-#' is the reference and is never moved. Abstains (shifting nothing) whenever there is no shared depth
-#' channel or the evidence is too weak; the outcome is always recorded for provenance.
-#'
-#' @param sensor_data The assembled primary-tag data.table (needs `datetime` and `depth`).
-#' @param positions_anc,dry_anc The WC ancillary lists (or NULL) to be shifted in place.
-#' @param archive_file Path to the WC `...-Archive.csv` supplying the shared depth channel.
-#' @param control A `nautilus_alignment` control.
-#' @return list(positions_anc, dry_anc, info) where `info` is the provenance record stored in
-#'   `meta$ancillary$alignment`.
-#' @keywords internal
-#' @noRd
-.alignWCClocks <- function(sensor_data, positions_anc, dry_anc, archive_file, control) {
-  none <- function(status, reason_code, reason) list(positions_anc = positions_anc, dry_anc = dry_anc,
-    info = list(method = control$method, status = status, reason_code = reason_code, reason = reason,
-                offset.seconds = 0, correlation = NA_real_))
-  if (identical(control$method, "none"))
-    return(none("disabled", "alignment_disabled", "alignment method = none"))
-  if (is.null(positions_anc) && is.null(dry_anc))
-    return(none("abstained", "no_wc_streams", "no Wildlife Computers streams to align"))
-  if (is.null(sensor_data[["depth"]]) || !any(is.finite(sensor_data$depth)))
-    return(none("abstained", "primary_depth_missing", "primary tag has no depth channel"))
-  arch <- .readArchiveDepth(archive_file)
-  if (is.null(arch))
-    return(none("abstained", "no_archive_depth", "no shared depth channel in WC archive"))
-
-  est <- .estimateClockOffset(as.numeric(sensor_data$datetime), sensor_data$depth,
-                              arch$t, arch$depth, control)
-  info <- list(method = control$method, status = est$status,
-               reason_code = est$reason_code %||% NA_character_, reason = est$reason %||% NA_character_,
-               offset.seconds = if (identical(est$status, "aligned")) est$lag else 0,
-               correlation = est$correlation %||% NA_real_,
-               correlation.unaligned = est$correlation.unaligned %||% NA_real_,
-               overlap.seconds = est$overlap.sec %||% NA_real_)
-  if (!identical(est$status, "aligned")) return(c(list(positions_anc = positions_anc, dry_anc = dry_anc), list(info = info)))
-
-  # apply the shift to every WC-clock stream (constant offset preserves the dry transition structure)
-  shift <- est$lag
-  n_fix <- 0L
-  if (!is.null(positions_anc)) {
-    pos <- positions_anc$data
-    legacy <- if (is.null(pos$clock_basis)) rep(TRUE, nrow(pos)) else pos$clock_basis == "legacy_wc"
-    captured <- if (is.null(pos$capture_datetime)) rep(FALSE, nrow(pos)) else !is.na(pos$capture_datetime)
-    pos$datetime[legacy] <- pos$datetime[legacy] + shift
-    # Fit the capture time on the same clock as the archive. The corrected WC
-    # solution time stays untouched, even when the display/analysis time changes.
-    pos$datetime[captured] <- pos$capture_datetime[captured] + shift
-    if (!is.null(pos$clock_basis)) pos$clock_basis[legacy | captured] <- "primary"
-    if (!is.null(pos$timing_eligible)) pos$timing_eligible[captured] <- TRUE
-    n_fix <- sum(legacy | captured)
-    positions_anc$data <- pos[order(pos$datetime), , drop = FALSE]
-  }
-  if (!is.null(dry_anc))       dry_anc$data$datetime <- dry_anc$data$datetime + shift
-  info$n_fixes_shifted <- n_fix
-  list(positions_anc = positions_anc, dry_anc = dry_anc, info = info)
-}
-
-#' Report the clock-alignment outcome as one detailed-level line.
-#'
-#' @param info The `aln$info` provenance record from \code{.alignWCClocks}.
-#' @param lvl The resolved verbosity level.
-#' @keywords internal
-#' @noRd
-.reportAlignment <- function(info, lvl) {
-  if (is.null(info) || identical(info$status, "disabled")) return(invisible())
-  # nested (level-2) beneath the "ancillary tag" line, as the operation applied to that device's streams;
-  # an abstention is ALSO collected for the run summary independently, so the plain nested line is enough.
-  if (identical(info$status, "aligned")) {
-    .log_subdetail(lvl, "clock alignment: shifted streams by ",
-                sprintf("%+d s", as.integer(round(info$offset.seconds))),
-                " (cor = ", sprintf("%.2f", info$correlation), ")")
-  } else {
-    .log_subdetail(lvl, "clock alignment: not applied \u2014 ", info$reason)
-  }
-  invisible()
-}
 
 #######################################################################################################
 #######################################################################################################

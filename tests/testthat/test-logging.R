@@ -1,4 +1,4 @@
-# Tests for the shared verbose-output helpers in R/logging.R. These lock in the package-wide
+# Tests for the shared verbose-output helpers in R/utils-logging.R. These lock in the package-wide
 # header/summary conventions every workflow function routes through (.log_header / .log_summary),
 # so the uniform visual style cannot drift. cli output is captured with cli::cli_fmt().
 
