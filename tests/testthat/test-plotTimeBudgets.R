@@ -397,6 +397,38 @@ test_that("a depth-and-temperature figure draws its two panels in opposite direc
   expect_lt(seen[[2]][1], seen[[2]][2])   # temperature panel runs upwards
 })
 
+test_that("each y title sits just beyond its own bin labels in equal-width panels", {
+  # Measure the rendered labels in margin lines, including a wide custom variable.
+  axis <- graphics::axis
+  mtext <- graphics::mtext
+  edge <- gaps <- widths <- numeric()
+  testthat::local_mocked_bindings(
+    axis = function(side, ..., labels = TRUE, cex.axis = 1) {
+      if (side == 2L) {
+        inches <- max(graphics::strwidth(labels, "inches", cex = cex.axis))
+        edge <<- graphics::par("mgp")[2] + inches / (graphics::par("mai")[2] / graphics::par("mar")[2])
+      }
+      axis(side, ..., labels = labels, cex.axis = cex.axis)
+    },
+    mtext = function(text, side = 3, line = 0, ...) {
+      if (side == 2L) {
+        gaps <<- c(gaps, line - edge)
+        widths <<- c(widths, graphics::par("pin")[1])
+      }
+      mtext(text, side, line, ...)
+    }, .package = "graphics")
+  x <- data.frame(ID = "A", datetime = 1:4, depth = c(2, 10, 170, 300),
+                  temp = 20:23, oxygen = 230:233, speed = 0.12345)
+  bins <- list(depth = c(0, 100, 200, 400), temp = 20:24, oxygen = seq(220, 250, 10),
+               speed = c(0.12344, 0.12346, 0.12348))
+  .to_pdf(x, variable = names(bins), breaks = bins)
+  expect_length(gaps, 4L)
+  expect_true(all(gaps[1:3] > 0.35 & gaps[1:3] < 0.6))
+  # The device may round the reduced font size for the wide custom bins.
+  expect_true(gaps[4] > 0 && gaps[4] < 0.6)
+  expect_equal(widths, rep(widths[1], 4L))
+})
+
 test_that("population percentages give each contributing deployment equal weight", {
   co <- list(A = data.frame(ID = "A", datetime = 1:10, depth = rep(5, 10), oxygen = 230, region = "north"),
              B = data.frame(ID = "B", datetime = 1:2, depth = rep(15, 2), region = "north"),

@@ -2444,7 +2444,10 @@
   }
   nb <- max(lengths(budget$breaks)) - 1L
   width <- max(if (diel) 6.4 else 5.2, 3.8 * lay$nc) * max(1, theme$cex)
-  height <- (0.8 + lay$nr * (1.23 + max(2.45, 0.16 * nb))) * max(1, theme$cex)
+  # Reserve half a margin line (0.1 in) once at the foot of the page
+  # instead of repeating it under every row.
+  row.height <- 1.13 + max(2.45, 0.16 * nb)
+  height <- (0.9 + lay$nr * row.height) * max(1, theme$cex)
   draw <- function(to.file, unicode) {
     # The caller's device may be smaller than a PDF page. Scale margins with
     # text so that several deployment rows also fit in a normal plot window.
@@ -2481,7 +2484,8 @@
   cex <- theme$cex
   graphics::layout(rbind(rep(1L, lay$nc), m),
                    heights = c(graphics::lcm(1.9 * cex), rep(1, lay$nr)))
-  graphics::par(family = theme$font.family, cex = 1, mex = cex, mar = rep(0, 4))
+  graphics::par(family = theme$font.family, cex = 1, mex = cex, mar = rep(0, 4),
+                oma = c(0.5, 0, 0, 0))
   graphics::plot.new()
   graphics::plot.window(c(0, 1), c(0, 1), xaxs = "i", yaxs = "i")
   title <- if (nv == 1L) paste("Time at", .tadVarName(vars[1])) else "Time budgets"
@@ -2539,7 +2543,7 @@
   # mar is CONSTANT across every panel of a figure - varying it by which axes get drawn made the plot
   # regions different sizes, so the same bin was a different physical height in adjacent panels and the
   # frames did not line up. Only the drawing calls below are gated on y.axis / x.axis.
-  graphics::par(mar = c(3.1, 5.25, 2.4, 0.9), mgp = c(3, 0.55, 0), tcl = -0.22)
+  graphics::par(mar = c(2.6, 5.25, 2.4, 0.9), mgp = c(3, 0.55, 0), tcl = -0.22)
   # bin 1 holds the lowest values, so a flipped axis puts it at the top (shallowest depth first) and a
   # conventional one at the bottom (coldest temperature first); the labels ride the bins either way
   ylim <- if (isTRUE(flip.y)) c(nb + 0.5, 0.5) else c(0.5, nb + 0.5)
@@ -2591,14 +2595,25 @@
   graphics::axis(1, at = at, labels = if (x.axis) paste0(abs(at), "%") else FALSE, gap.axis = 0,
                  col = NA, col.ticks = theme$axis, col.axis = theme$axis, cex.axis = 0.85 * cex)
   if (y.axis) {
-    graphics::axis(2, at = seq_len(nb), labels = .binLabels(breaks), las = 1, col = NA,
-                   col.ticks = theme$axis, col.axis = theme$axis, cex.axis = 0.72 * cex)
-    graphics::mtext(ylab, 2, line = 4.1, col = theme$ink, cex = 0.88 * cex, font = 2)
+    # Keep panel widths fixed, but place each title just beyond
+    # its widest tick label. Reserve one line for the title on wide ranges.
+    labels <- .binLabels(breaks)
+    tick.cex <- 0.72 * cex
+    line.in <- graphics::par("csi") * graphics::par("mex")
+    label.lines <- max(graphics::strwidth(labels, "inches", cex = tick.cex,
+                                          font = graphics::par("font.axis"))) / line.in
+    offset <- graphics::par("mgp")[2] + 0.45
+    room <- graphics::par("mar")[2] - offset - 1
+    if (label.lines > room) tick.cex <- tick.cex * room / label.lines
+    graphics::axis(2, at = seq_len(nb), labels = labels, las = 1, col = NA,
+                   col.ticks = theme$axis, col.axis = theme$axis, cex.axis = tick.cex)
+    graphics::mtext(ylab, 2, line = offset + min(label.lines, room),
+                    col = theme$ink, cex = 0.88 * cex, font = 2)
   }
   fit <- function(label, size, font = 1) {
     min(size * cex, graphics::par("pin")[1] / graphics::strwidth(label, "inches", font = font))
   }
-  if (x.axis) graphics::mtext(xlab, 1, line = 2, col = theme$axis, cex = fit(xlab, 0.87))
+  if (x.axis) graphics::mtext(xlab, 1, line = 1.65, col = theme$axis, cex = fit(xlab, 0.87))
   if (!is.null(title))
     graphics::mtext(title, 3, line = if (is.null(subtitle)) 0.5 else 1.22, adj = 0,
                     font = 2, col = title.col, cex = fit(title, 1, 2))
