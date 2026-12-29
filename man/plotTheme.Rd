@@ -35,7 +35,7 @@ panel), or \code{"classic"} (greyscale, print-journal look).}
 
 \item{sequential}{Continuous ramp (>= 2 colours) for a variable mapped to colour -- currently the
 \code{color.by} trace in \code{\link[=plotDepthProfiles]{plotDepthProfiles()}}, the \code{color.by} track in \code{\link[=plotTracks]{plotTracks()}}, and the
-heatmaps in \code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}. The default spans blue to dark red through
+legacy heatmaps in \code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}. The default spans blue to dark red through
 cyan, green, yellow and orange, which is what makes a temperature gradient legible at a glance
 across a page of small multiples; a monochrome ramp collapses that variation into one hue. Note it
 is chosen for discriminability rather than for monotonic lightness, so for a figure that must
@@ -63,14 +63,14 @@ A \code{nautilus_theme} object.
 }
 \description{
 A small style object controlling the shared look of the nautilus plotting functions
-(\code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}, \code{\link[=plotDistributions]{plotDistributions()}}, ...). Pass it as their \code{theme} argument. Start
+(\code{\link[=plotTimeBudgets]{plotTimeBudgets()}}, \code{\link[=plotDistributions]{plotDistributions()}}, ...). Pass it as their \code{theme} argument. Start
 from a \code{preset} and override individual fields as needed - so figures are publication-ready by default
 but trivially adapted to your own palette, transparency, or typography without touching plotting code.
 
 \preformatted{
-plotTimeAtDepth(data, theme = plotTheme())                       # polished default
-plotTimeAtDepth(data, theme = plotTheme("minimal", cex = 1.2))   # a preset, larger text
-plotTimeAtDepth(data, theme = plotTheme(day = "#EAF3FB", palette = "viridis"))
+plotTimeBudgets(data, theme = plotTheme())                       # polished default
+plotTimeBudgets(data, theme = plotTheme("minimal", cex = 1.2))   # a preset, larger text
+plotTimeBudgets(data, theme = plotTheme(day = "#EAF3FB", palette = "viridis"))
 }
 }
 \examples{
@@ -80,5 +80,5 @@ th <- plotTheme("minimal", cex = 1.2)
 th <- plotTheme(day = "#EAF3FB", palette = "viridis")
 }
 \seealso{
-\code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}
+\code{\link[=plotTimeBudgets]{plotTimeBudgets()}}
 }

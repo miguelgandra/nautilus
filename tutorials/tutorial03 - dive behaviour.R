@@ -169,7 +169,8 @@ shape_settings <- diveShapeControl(
 # must be bottom; missing or unresolved phases withhold the shape. Whole-dive broadness is unchanged.
 
 
-dive_metrics <- diveMetrics(data               = list.files("./data interim/07_dives", full.names = TRUE),
+dive_files <- list.files("./data interim/07_dives", pattern = "[.]rds$", full.names = TRUE)
+dive_metrics <- diveMetrics(data               = dive_files,
                             variables          = c("temp", "vedba", "tbf_hz_wavelet", "heading"),
                             circular.variables = c("heading", "roll"),
                             statistics         = c("mean", "sd"),
@@ -255,7 +256,7 @@ surface_intervals <- subset(dive_metrics, !inter_dive_censored & !is.na(inter_di
 # numbers are not recomputed: the deployment is reduced by the same engine behind diveMetrics(), so a
 # dive count quoted from the summary is by construction the one the per-dive table gives.
 
-dive_summary <- summarizeTagData(data        = list.files("./data interim/07_dives", full.names = TRUE),
+dive_summary <- summarizeTagData(data        = dive_files,
                                  error.stat  = "sd",
                                  verbose     = "detailed")
 
@@ -308,7 +309,7 @@ plotDives(data      = dives_analysable,
 # than the default temperature turns the profile into a picture of effort through the water column -
 # whether the animal worked hardest descending, on the bottom, or coming back up.
 
-plotDepthProfiles(data             = list.files("./data interim/07_dives", full.names = TRUE),
+plotDepthProfiles(data             = dive_files,
                   color.by         = "tbf_hz_wavelet",
                   color.label      = "Tail-beat frequency (Hz)",
                   geom             = "line",
@@ -323,18 +324,24 @@ plotDepthProfiles(data             = list.files("./data interim/07_dives", full.
 
 ## 6.3 How the cohort uses the water column --------------------------------------------------------
 
-# Where the profiles show individual structure, plotTimeAtDepth() shows allocation: how much of the
-# record each depth bin holds. Knowing an animal reached 300 m says little about how it used the
-# column - it may have touched that depth once and lived at 20 m. Mirroring night against day is
-# usually the first thing to look at in a diel migrator.
+# The time budget uses the entire annotated record, including surface intervals.
+# Each page repeats the full cohort mean and SE above three deployment profiles.
+# Read night on the left and day on the right. Ordering by median depth keeps the
+# temperature profile in the same row as its deployment's depth profile.
 
-tad_summary <- plotTimeAtDepth(data      = dive_files,
-                               variable  = c("depth", "temp"),
-                               diel      = TRUE,          # night on the left, day on the right
-                               style     = "profile",
-                               theme     = fig_theme,
-                               plot      = FALSE,
-                               plot.file = "./plots/fig3-time-at-depth.pdf")
+budgets <- plotTimeBudgets(data         = dive_files,
+                           variable     = c("depth", "temp"),
+                           view         = "stacked",
+                           diel         = TRUE,
+                           order.by     = "median",
+                           order.metric = "depth",
+                           max.per.page = 3,
+                           theme        = fig_theme,
+                           plot         = FALSE,
+                           plot.file    = "./plots/fig3-time-budgets.pdf")
+
+# Check how many deployments contributed to each variable and phase.
+unique(budgets$population[, c("variable", "phase", "n_deployments")])
 
 ## 6.4 Distributions of the dive metrics themselves ------------------------------------------------
 

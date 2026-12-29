@@ -325,7 +325,7 @@ The five branches are independent -- run only what your question needs.
 ```{r branch-summary}
 summarizeTagData(tags)
 plotDepthProfiles(tags)
-plotTimeAtDepth(tags)
+plotTimeBudgets(tags)
 plotDistributions(tags)
 ```
 
@@ -335,7 +335,29 @@ observations. `summarizeTagData()` includes the oxygen counts and summary statis
 ```{r branch-oxygen}
 plotDepthProfiles(tags, color.by = "oxygen")
 plotDistributions(tags, metrics = c("oxygen", "oxygen_sat"))
-plotTimeAtDepth(tags, variable = "oxygen")
+plotTimeBudgets(tags, variable = c("depth", "temp", "oxygen"),
+                view = "stacked", max.per.page = 3,
+                bin.width = c(temp = 0.5, oxygen = 10),
+                plot = FALSE, plot.file = "./plots/time-budgets.pdf")
+```
+
+Each time budget uses the observed duration of that variable, with long gaps capped.
+The population view averages deployment percentages with equal weight. Stacked pages
+repeat that mean above each set of deployments. The percentage scale stays fixed
+for each variable across pages. Use `view = "deployments"` for the deployment panels
+alone and `group.by = "sex"` to organise them by an imported trait.
+
+To inspect the numbers without drawing, set `plot = FALSE` and omit `plot.file`.
+With positions available, `diel = TRUE` gives separate night and day percentages,
+each summing to 100 within a deployment and variable. Check `n_deployments` before
+comparing means because some sensors or phases may have fewer contributors.
+
+```{r time-budget-tables}
+budgets <- plotTimeBudgets(tags, variable = c("depth", "temp"), diel = TRUE,
+                           breaks = list(depth = c(0, 10, 25, 50, 100, 500, 1500)),
+                           plot = FALSE)
+head(budgets$deployments)
+head(budgets$population)
 ```
 
 **Dive analysis.** Detect vertical excursions, reduce them to one row per dive, and compare

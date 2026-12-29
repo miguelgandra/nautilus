@@ -69,7 +69,7 @@
 #'     counts contributing deployments, `n` counts their finite rows, and `sd` is the weighted
 #'     population standard deviation.
 #'
-#' @seealso [plotDives()], [plotTimeAtDepth()], [summarizeTagData()],
+#' @seealso [plotDives()], [plotTimeBudgets()], [summarizeTagData()],
 #'   [calculateTailBeats()], [processTagData()]
 #' @examples
 #' \dontrun{

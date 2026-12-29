@@ -119,6 +119,6 @@ plotDistributions(tags, metrics = "paddle_speed", view = "population")
 }
 }
 \seealso{
-\code{\link[=plotDives]{plotDives()}}, \code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}, \code{\link[=summarizeTagData]{summarizeTagData()}},
+\code{\link[=plotDives]{plotDives()}}, \code{\link[=plotTimeBudgets]{plotTimeBudgets()}}, \code{\link[=summarizeTagData]{summarizeTagData()}},
 \code{\link[=calculateTailBeats]{calculateTailBeats()}}, \code{\link[=processTagData]{processTagData()}}
 }

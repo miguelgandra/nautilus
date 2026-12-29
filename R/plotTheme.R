@@ -2,14 +2,14 @@
 #'
 #' @description
 #' A small style object controlling the shared look of the nautilus plotting functions
-#' ([plotTimeAtDepth()], [plotDistributions()], ...). Pass it as their `theme` argument. Start
+#' ([plotTimeBudgets()], [plotDistributions()], ...). Pass it as their `theme` argument. Start
 #' from a `preset` and override individual fields as needed - so figures are publication-ready by default
 #' but trivially adapted to your own palette, transparency, or typography without touching plotting code.
 #'
 #' \preformatted{
-#' plotTimeAtDepth(data, theme = plotTheme())                       # polished default
-#' plotTimeAtDepth(data, theme = plotTheme("minimal", cex = 1.2))   # a preset, larger text
-#' plotTimeAtDepth(data, theme = plotTheme(day = "#EAF3FB", palette = "viridis"))
+#' plotTimeBudgets(data, theme = plotTheme())                       # polished default
+#' plotTimeBudgets(data, theme = plotTheme("minimal", cex = 1.2))   # a preset, larger text
+#' plotTimeBudgets(data, theme = plotTheme(day = "#EAF3FB", palette = "viridis"))
 #' }
 #'
 #' @param preset Base style: `"light"` (default; soft panel, subtle gridlines), `"minimal"` (white
@@ -20,7 +20,7 @@
 #'   [grDevices::hcl.colors()] palette (e.g. `"viridis"`).
 #' @param sequential Continuous ramp (>= 2 colours) for a variable mapped to colour -- currently the
 #'   `color.by` trace in [plotDepthProfiles()], the `color.by` track in [plotTracks()], and the
-#'   heatmaps in [plotTimeAtDepth()]. The default spans blue to dark red through
+#'   legacy heatmaps in [plotTimeAtDepth()]. The default spans blue to dark red through
 #'   cyan, green, yellow and orange, which is what makes a temperature gradient legible at a glance
 #'   across a page of small multiples; a monochrome ramp collapses that variation into one hue. Note it
 #'   is chosen for discriminability rather than for monotonic lightness, so for a figure that must
@@ -37,7 +37,7 @@
 #' @param font.family Font family (e.g. `""`/`"sans"`, `"serif"`).
 #' @param cex Master text-scaling factor.
 #' @return A `nautilus_theme` object.
-#' @seealso [plotTimeAtDepth()]
+#' @seealso [plotTimeBudgets()]
 #' @examples
 #' # Build a theme object to pass as the `theme` argument of a nautilus plotter
 #' th <- plotTheme("light")

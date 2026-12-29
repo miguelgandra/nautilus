@@ -2,7 +2,7 @@
 % Please edit documentation in R/plotTimeAtDepth.R
 \name{plotTimeAtDepth}
 \alias{plotTimeAtDepth}
-\title{Plot time-at-depth and time-at-temperature}
+\title{Legacy time-at-depth profiles and heatmaps}
 \usage{
 plotTimeAtDepth(
   data,
@@ -26,92 +26,76 @@ plotTimeAtDepth(
 )
 }
 \arguments{
-\item{data}{Processed data: \code{.rds} paths, a single \code{nautilus_tag} / data.frame, or a list of them.}
+\item{data}{Processed data as a table split by \code{id.col}, a list of deployment
+tables or \code{nautilus_tag} objects, or paths to deployment \code{.rds} files.}
 
-\item{variable}{Character. One or more of \code{"depth"} (default), \code{"temp"}, \code{"oxygen"},
-\code{"oxygen_sat"}, or other numeric columns. Depth is drawn shallowest at the top. Other variables
-use the conventional orientation. Oxygen profiles weight finite measurements by their observation
-intervals, with the same cap on long gaps.}
+\item{variable}{One or two numeric column names. Defaults to \code{"depth"}.}
 
-\item{group.by}{Grouping factor for faceting: a column name (in the data or the tag metadata, e.g. mapped
-at import via \code{\link[=metadataColumns]{metadataColumns()}}), a named \code{id -> group} vector, or a two-column
-\code{data.frame(id, group)}. \code{NULL} (default) pools all individuals into one profile.}
+\item{group.by}{A data or tag metadata column (see \code{\link[=metadataColumns]{metadataColumns()}}),
+a named vector mapping deployment IDs to groups, or a two-column table
+of IDs and groups. \code{NULL} uses one population. Groups organise deployment
+pages in both views that show deployments. Missing labels are flagged and
+excluded from grouped panels and means but retained in \code{deployments}.
+If no labels resolve, the function warns and uses a single population.}
 
-\item{diel}{Logical. Split each bin into night vs day back-to-back bars (needs coordinates; see
-\code{coords}). Default \code{FALSE}. Ignored by \code{style = "heatmap"}.}
+\item{diel}{Logical. Mirror night on the left and day on the right, each
+normalised separately. Deployments without a position cannot contribute to
+a split. If no positions resolve, a warning precedes an all-hours analysis.}
 
-\item{style}{\code{"profile"} (default) or \code{"heatmap"} (a deployment x bin heatmap - compact for many
-individuals).}
+\item{style}{\code{"profile"} for population profiles or \code{"heatmap"} for the
+legacy deployment-by-bin heatmap. The heatmap ignores \code{diel} and group
+faceting. Use \code{plotTimeBudgets(..., view = "deployments")} for profiles
+split by deployment.}
 
-\item{bin.width, breaks, n.bins}{Bin definition. \code{breaks} gives explicit (possibly non-uniform) edges;
-else \code{bin.width} (uniform) or \code{n.bins} pretty bins; else a smart per-variable default (surface-fine
-for depth, uniform for temperature and oxygen).}
+\item{bin.width}{Positive uniform bin width, or a named numeric vector of
+widths by variable, e.g. \code{c(depth = 10, temp = 0.5)}.}
 
-\item{gap.factor}{Numeric >= 1. A sample-to-next interval beyond \code{gap.factor} x the median interval
-is treated as a gap and credited only that median interval. Default 3.}
+\item{breaks}{Numeric bin edges, or a named list of edge vectors by variable.
+Each needs at least two distinct finite values.}
 
-\item{order.by}{Ordering of groups / heatmap columns: \code{"id"}, \code{"input"}, or \code{"median"}.}
+\item{n.bins}{Approximate bin count (integer at least two), or a named
+numeric vector of counts. For each variable, \code{breaks} takes precedence
+over \code{bin.width}, then \code{n.bins}. Unnamed specifications apply to every
+variable. Unspecified variables use finer bins near the surface for depth
+and uniform bins otherwise.}
 
-\item{same.scale}{Logical. Give every panel of a variable the same x range, so bar lengths are
-comparable across group facets (the comparison the faceting exists to support). Default \code{TRUE}.
-\code{FALSE} lets each panel autoscale, which resolves detail in a group whose time budget is much
-flatter than the others - at the cost of equal-length bars meaning different values. Depth and
-temperature always keep separate scales.}
+\item{gap.factor}{Gap threshold as a multiple of the median positive
+sampling interval (at least one, default three).}
 
-\item{coords}{For \code{diel}, a fallback position: a \code{c(lon, lat)}, a named \code{id -> c(lon,lat)} list, or
-a \code{data.frame(id, lon, lat)}. It is consulted only where the data carries no usable \code{lon}/\code{lat}
-columns of its own, which take precedence; the tag metadata is the last resort. Supply it for
-deployments that never produced a position.}
+\item{order.by}{Order groups and deployments within groups by \code{"id"}
+(alphabetical), \code{"input"} (first appearance) or \code{"median"} (ascending
+median of finite measurements, missing values last). Group ordering
+uses all finite measurements in each group.}
 
-\item{theme}{A \code{\link[=plotTheme]{plotTheme()}} object (or a list of overrides) controlling the visual style.}
+\item{same.scale}{Logical. Share the percentage scale across panels and
+pages for each variable (default). \code{FALSE} scales each panel independently.}
 
-\item{plot}{Logical. Draw to the active device. Default \code{TRUE}.}
+\item{coords}{Position fallback for \code{diel}. Supply \code{c(lon, lat)}, a list of
+such pairs named by deployment ID, or a table with ID, longitude and
+latitude in that order. Data coordinates take precedence, followed by
+\code{coords} and then tag metadata.}
 
-\item{plot.file}{Character. Path to a PDF to draw into. Default \code{NULL}.}
+\item{theme}{A \code{\link[=plotTheme]{plotTheme()}} object or list of overrides.}
 
-\item{id.col, datetime.col}{Column names for the deployment id and datetime.}
+\item{plot}{Draw on the active device. When \code{FALSE}, supply \code{plot.file}.}
 
-\item{verbose}{Verbosity: \code{FALSE}/\code{0}/"quiet" (silent), \code{TRUE}/\code{1}/"normal" (header + summary), or
-\code{2}/"detailed" (default): additionally reports the modal bin per variable and any skipped
-deployments, and shows a live progress bar while the tags are read (cli auto-hides it for fast runs).}
+\item{plot.file}{Optional path to a multi-page PDF, independent of \code{plot}.}
+
+\item{id.col, datetime.col}{Column names for the deployment ID and timestamp.}
+
+\item{verbose}{Use \code{FALSE}, \code{0} or \code{"quiet"} for silence, \code{TRUE}, \code{1} or
+\code{"normal"} for a summary, or \code{2} or \code{"detailed"} (default) for progress,
+modal bins and skipped deployments.}
 }
 \value{
-Invisibly, a tidy data frame with one row per deployment x variable x diel-phase x bin:
-\code{id}, \code{group}, \code{variable}, \code{phase}, \code{bin_min}, \code{bin_max}, \code{bin_mid}, \code{hours}, \code{pct} (percent of that
-deployment/phase's time; sums to 100 per \code{id}/\code{variable}/\code{phase}).
+Invisibly, the \code{deployments} data frame described in \code{\link[=plotTimeBudgets]{plotTimeBudgets()}}.
 }
 \description{
-Knowing that an animal reached 300 m says little about how it used the water column. It may have
-touched that depth once and spent the deployment at 20 m, or lived at 250 m throughout. The
-distinction is ecological, and a minimum, mean and maximum cannot express it.
-
-This function shows where the time actually went. The depth or temperature range is binned, and each
-bin's share of the record is drawn as a horizontal profile, so the shape of the occupancy is the
-thing you read. It complements the scalar summaries of \code{\link[=summarizeTagData]{summarizeTagData()}} and the raw traces of
-\code{\link[=plotDepthProfiles]{plotDepthProfiles()}}.
-
-One composable geometry covers the common needs, so the API stays small:
-\itemize{
-\item \strong{variable} - \code{"depth"}, \code{"temp"}, or both (\code{c("depth","temp")}) side by side.
-\item \strong{group.by} - split the cohort by a metadata factor (species, sex, ...); each group becomes
-a faceted panel of the group mean +/- SE across its individuals. \code{NULL} pools all individuals.
-\item \strong{diel} - \code{TRUE} mirrors each bin into night (left) vs day (right) back-to-back bars.
-}
-
-Time is weighted by each sample's TRUE duration (not row counts), with long gaps capped, so irregular
-or gappy records are not distorted (a gap is credited only the record's median sampling interval).
-Depth bins default to a surface-fine, deep-coarse scheme (most animals spend most time near the
-surface); every bin is drawn as an equal-height band so all strata stay legible regardless of width.
-The look is set by a shared \code{\link[=plotTheme]{plotTheme()}} object.
-}
-\examples{
-\dontrun{
-files <- list.files("./processed", full.names = TRUE)
-plotTimeAtDepth(files, variable = c("depth", "temp"), diel = TRUE)          # ref: pooled mirrored
-plotTimeAtDepth(files, group.by = "species", plot.file = "./plots/tad.pdf")    # faceted by species
-}
+Deprecated in favour of \code{\link[=plotTimeBudgets]{plotTimeBudgets()}}. For a profile, remove \code{style}
+and use \code{plotTimeBudgets(..., view = "population")$deployments} to retrieve
+the original table. The legacy entry point retains its positional argument
+order and heatmap for one transition release.
 }
 \seealso{
-\code{\link[=plotTheme]{plotTheme()}}, \code{\link[=summarizeTagData]{summarizeTagData()}}, \code{\link[=plotDepthProfiles]{plotDepthProfiles()}},
-\code{\link[=plotDistributions]{plotDistributions()}}, \code{\link[=plotDives]{plotDives()}}
+\code{\link[=plotTimeBudgets]{plotTimeBudgets()}}
 }

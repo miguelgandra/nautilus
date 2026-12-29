@@ -2118,7 +2118,7 @@
   rep(spec, length.out = n)[seq_len(n)]
 }
 
-# plotTimeAtDepth helpers ----
+# plotTimeBudgets helpers ----
 
 ################################################################################
 # Binning (duration-weighted) #################################################
@@ -2143,6 +2143,34 @@
   idx <- findInterval(v, breaks, rightmost.closed = TRUE, all.inside = TRUE)
   tsum <- as.numeric(tapply(w, factor(idx, levels = seq_len(nb)), sum)); tsum[is.na(tsum)] <- 0
   list(time = tsum, pct = if (sum(w) > 0) 100 * tsum / sum(w) else rep(0, nb))
+}
+
+# Expand a shared setting or named overrides before reading the tags. A
+# missing name leaves just that variable free to use the next binning rule.
+.tadBinSpec <- function(x, arg, variable) {
+  if (is.null(x)) return(list())
+  if (arg == "breaks" && !is.list(x)) {
+    x <- stats::setNames(rep(list(x), length(variable)), variable)
+  } else if (arg != "breaks" && is.numeric(x)) {
+    if (length(x) == 1L && is.null(names(x))) x <- stats::setNames(rep(x, length(variable)), variable)
+    x <- as.list(x)
+  }
+  if (!is.list(x) || !length(x) || is.data.frame(x) || is.null(names(x)) ||
+      anyNA(names(x)) || anyDuplicated(names(x)) || !all(names(x) %in% variable))
+    .abort("{.arg {arg}} must be a shared value or have unique names from {.arg variable}: {.val {variable}}.")
+  for (z in x) {
+    if (arg == "breaks") {
+      if (!is.numeric(z)) .abort("{.arg breaks} must be numeric bin edges.")
+      if (any(!is.finite(z))) .abort("{.arg breaks} must be finite.")
+      if (length(unique(z)) < 2L) .abort("{.arg breaks} must give at least two distinct edges.")
+    } else if (arg == "bin.width") {
+      .assert_number(z, arg)
+      if (z <= 0) .abort("{.arg bin.width} must be greater than zero.")
+    } else {
+      .assert_count(z, arg, min = 2L)
+    }
+  }
+  x
 }
 
 #' Bin breaks: explicit `breaks`, else `bin.width`/`n.bins`, else a smart per-variable default.
@@ -2184,16 +2212,15 @@
 #' Ordered group levels for faceting.
 #' @keywords internal
 #' @noRd
-.tadGroupLevels <- function(loaded, order.by, variable) {
-  g <- vapply(loaded, function(d) d$group %||% NA_character_, character(1))
-  g <- g[!is.na(g) & nzchar(trimws(g))]        # a blank cell is not a group; gcols[[""]] was a hard error
+.tadGroupLevels <- function(loaded, g, order.by, metric) {
+  g <- g[!is.na(g)]
   lv <- unique(g)
   if (order.by == "median") {
     # a deployment that lacks the ordering variable contributes nothing here; unlist() on all-NULL used
     # to yield numeric(0), which vapply rejects with an opaque length error. Such a group sorts last.
     med <- vapply(lv, function(gg) {
       ids <- names(g)[g == gg]
-      z <- unlist(lapply(loaded[ids], function(d) d$series[[variable[1]]]))
+      z <- unlist(lapply(loaded[ids], function(d) d$series[[metric]]), use.names = FALSE)
       z <- z[is.finite(z)]
       if (!length(z)) NA_real_ else stats::median(z)
     }, numeric(1))
@@ -2284,12 +2311,6 @@
                                oxygen = "Dissolved oxygen bin (\u00b5mol/L)",
                                oxygen_sat = "Oxygen saturation bin (% air sat.)", sprintf("%s bin", v))
 
-#' @keywords internal
-#' @noRd
-.tadTitle <- function(v) switch(v, depth = "time-at-depth", temp = "time-at-temperature",
-                               oxygen = "time-at-dissolved-oxygen", oxygen_sat = "time-at-oxygen-saturation",
-                               sprintf("time-at-%s", v))
-
 #' Seconds-since-epoch for a deployment's time column, or abort naming the column.
 #'
 #' The bin weights are elapsed SECONDS. `as.numeric()` was applied blind, so a Date column (days) came
@@ -2367,146 +2388,140 @@
 # Rendering: profiles ##########################################################
 ################################################################################
 
-#' Figure size (inches).
-#'
-#' Height follows the BIN COUNT rather than a flat per-row constant: a panel showing 20 depth strata needs
-#' more height than one showing 6 temperature strata, and the old fixed 2.7 in/row squeezed the default
-#' depth ladder into ~7 pt bands - which is why the bin labels used to be thinned to every second one.
-#' Growth is capped so a grouped x 2-variable figure cannot run to a page metres long.
-#'
-#' Width is floored by the BANNER, not just the panel grid: the title strip spans the whole figure, so a
-#' narrow single-variable canvas used to truncate its own subtitle mid-word.
-#' @keywords internal
-#' @noRd
-.tadFigSize <- function(n_var, n_grp, style, cex, nb_max = 12L, n_dep = 1L, banner_in = 0) {
-  s <- max(1, cex * 0.92)
-  if (style == "heatmap") {
-    return(list(width  = max(1.5 + 3.6 * n_var, 1.5 + 0.30 * n_dep) * s,
-                height = max(5.4, 1.5 + 0.20 * nb_max) * s))
+# A page holds whole rows of variables. A single-variable grid wraps across
+# columns except in stacked view, where matching bar lengths require matching
+# panel widths. Reserve the same grid on short pages to keep scales comparable.
+.tadPages <- function(groups, nvar, view, max.per.page) {
+  stacked <- view == "stacked"
+  wrap <- nvar == 1L && !stacked
+  cap <- max.per.page %||% if (wrap) 6L else if (stacked) 2L else 3L
+  pages <- list()
+  blocks <- if (view == "population") list(names(groups)) else groups
+  for (i in seq_along(blocks)) {
+    block <- blocks[[i]]
+    for (part in split(block, ceiling(seq_along(block) / cap))) {
+      if (view == "population") {
+        rows <- data.frame(group = part, id = NA_character_)
+      } else {
+        rows <- data.frame(group = names(groups)[i], id = if (stacked) c(NA_character_, part) else part)
+      }
+      pages[[length(pages) + 1L]] <- rows
+    }
   }
-  lay <- .tadPanelGrid(n_var, n_grp)
-  # data region grows with bins; chrome (axes + panel titles) is roughly constant per row
-  # The data region is what the reader looks at, so it gets the growth: ~30% taller bars and a wider
-  # panel, with the per-row chrome allowance trimmed so the figure itself grows by less than the panel
-  # does and the layout does not turn spindly.
-  data_in <- min(max(2.99, 0.176 * nb_max), 5.85)
-  row_in  <- data_in + 1.18
-  list(width  = max(1.1 + 3.6 * lay$nc, banner_in) * s,
-       height = (0.9 + row_in * lay$nr) * s)
+  nr <- max(vapply(pages, nrow, integer(1)))
+  nc <- if (wrap) min(3L, nr) else nvar
+  list(pages = pages, nr = if (wrap) ceiling(nr / nc) else nr, nc = nc)
 }
 
-#' Banner strings, needed both to draw the strip and to size the canvas that must hold it.
-#' @keywords internal
-#' @noRd
-.tadBannerText <- function(variable, grouped, diel) {
-  cap1 <- function(s) { substr(s, 1, 1) <- toupper(substr(s, 1, 1)); s }
-  ttl <- paste0(cap1(paste(vapply(variable, .tadTitle, ""), collapse = " and ")), if (grouped) " by group" else "")
-  sub <- if (grouped) "Group means \u00b1 SE across individuals" else "Pooled across individuals (mean per deployment \u00b1 SE)"
-  if (diel) sub <- paste0(sub, " \u00b7 night vs day")
-  list(title = ttl, subtitle = sub)
+# Missing SE (a single deployment) leaves the bar itself as the upper limit.
+.tadPeak <- function(a) {
+  if (is.null(a)) return(0)
+  max(0, a$mean + ifelse(is.na(a$se), 0, a$se), na.rm = TRUE)
 }
 
-#' Inches of canvas the banner needs (title at 1.5 cex, subtitle at 1.0, plus the diel key).
-#' strwidth needs a device, so measure on a throwaway one rather than guessing character widths.
-#' @keywords internal
-#' @noRd
-.tadBannerWidth <- function(banner, diel, cex) {
-  w <- tryCatch({
-    grDevices::pdf(NULL, width = 7, height = 7); on.exit(grDevices::dev.off(), add = TRUE)
-    graphics::par(mar = c(0, 0, 0, 0)); graphics::plot.new()
-    max(graphics::strwidth(banner$title, units = "inches", cex = 1.5 * cex),
-        graphics::strwidth(banner$subtitle, units = "inches", cex = 1.0 * cex))
-  }, error = function(e) NA_real_)
-  if (!is.finite(w)) return(0)
-  w + 0.30 + if (diel) 1.45 else 0                     # left inset + room for the night/day key
-}
-
-#' Panel grid dimensions (nr x nc) for the profile layout.
-#' @keywords internal
-#' @noRd
-.tadPanelGrid <- function(n_var, n_grp) {
-  if (n_grp == 1) return(list(nr = 1L, nc = n_var))            # pooled: variables in a row
-  if (n_var == 1) { nc <- min(n_grp, 4L); return(list(nr = ceiling(n_grp / nc), nc = nc)) }
-  list(nr = n_grp, nc = n_var)                                 # grouped x 2 vars: group rows, var cols
-}
-
-#' Render the profile grid: one panel per (group x variable), title strip + optional diel legend.
-#' @keywords internal
-#' @noRd
-.tadRenderProfiles <- function(binned, breaks_by_var, variable, glevels, gcols, grp_of, phases, diel, grouped, theme,
-                               same.scale = TRUE) {
-  n_var <- length(variable); n_grp <- length(glevels); lay <- .tadPanelGrid(n_var, n_grp)
-  panels <- if (n_grp == 1) lapply(variable, function(v) list(g = glevels[1], v = v))
-            else if (n_var == 1) lapply(glevels, function(g) list(g = g, v = variable[1]))
-            else unlist(lapply(glevels, function(g) lapply(variable, function(v) list(g = g, v = v))), recursive = FALSE)
-
-  # Aggregate EVERY panel up front: the group facets only support comparison if they share an x scale, and
-  # that maximum is not knowable until all panels are aggregated. Per variable, not globally, so depth and
-  # temperature keep their own (unrelated) ranges.
-  aggs <- lapply(panels, function(p) {
-    ids <- names(grp_of)[if (grouped) grp_of == p$g else TRUE]; ids <- ids[!is.na(ids)]
-    list(ids = ids, agg = .tadAggregate(binned[[p$v]], ids, phases, length(breaks_by_var[[p$v]]) - 1L))
-  })
-  xmax_by_var <- NULL
-  if (isTRUE(same.scale)) {
-    xmax_by_var <- stats::setNames(vapply(variable, function(v) {
-      w <- which(vapply(panels, function(p) identical(p$v, v), logical(1)))
-      max(vapply(w, function(i) {
-        a <- aggs[[i]]$agg
-        max(unlist(lapply(a, function(z) z$mean + z$se)), 0, na.rm = TRUE)
-      }, numeric(1)), 0.001, na.rm = TRUE) * 1.04
-    }, numeric(1)), variable)
+.tadDraw <- function(budget, profiles, view, max.per.page, same.scale, theme, plot, plot.file) {
+  vars <- names(budget$breaks)
+  diel <- length(budget$phases) == 2L
+  lay <- .tadPages(budget$groups, length(vars), view, max.per.page)
+  colours <- stats::setNames(.themePalette(theme$palette, length(budget$groups)), names(budget$groups))
+  # Compute limits before pagination, across exactly the visible populations
+  # and deployments. An unassigned deployment cannot stretch a grouped axis.
+  limits <- list()
+  if (same.scale) {
+    ids <- unlist(budget$groups, use.names = FALSE)
+    for (v in vars) {
+      peak <- 0
+      for (ph in budget$phases) {
+        if (view != "deployments")
+          peak <- max(peak, vapply(profiles[[v]][[ph]], .tadPeak, numeric(1)))
+        if (view != "population") {
+          cells <- budget$binned[[v]][[ph]]
+          peak <- max(peak, vapply(cells[ids], .tadPeak, numeric(1)))
+        }
+      }
+      limits[[v]] <- if (peak > 0) 1.04 * peak else 100
+    }
   }
+  nb <- max(lengths(budget$breaks)) - 1L
+  width <- max(if (diel) 6.4 else 5.2, 3.8 * lay$nc) * max(1, theme$cex)
+  height <- (0.8 + lay$nr * (1.23 + max(2.45, 0.16 * nb))) * max(1, theme$cex)
+  draw <- function(to.file, unicode) {
+    # The caller's device may be smaller than a PDF page. Scale margins with
+    # text so that several deployment rows also fit in a normal plot window.
+    size <- graphics::par("din")
+    fit <- min(1, size[1L] / width, size[2L] / height)
+    theme$cex <- theme$cex * fit
+    for (i in seq_along(lay$pages)) {
+      .tadProfilePage(lay, i, budget, profiles, view, colours, limits, diel, theme)
+    }
+  }
+  .renderToDevices(draw, plot = plot, plot.file = plot.file, width = width, height = height)
+}
 
-  # region 1 = a full-width title strip; regions 2.. = the panel grid (row-major, matching the loop)
-  m <- matrix(1L + seq_len(lay$nr * lay$nc), lay$nr, lay$nc, byrow = TRUE)
-  graphics::layout(rbind(matrix(1L, 1, lay$nc), m),
-                   heights = c(graphics::lcm(1.9 * max(1, theme$cex)), rep(1, lay$nr)))
-  graphics::par(mar = c(0, 0, 0, 0)); graphics::plot.new()
-  banner <- .tadBannerText(variable, grouped, diel)
-  graphics::text(0.012, 0.66, banner$title, adj = 0, font = 2, cex = 1.5 * theme$cex, col = theme$ink)
-  graphics::text(0.012, 0.24, banner$subtitle, adj = 0, cex = 1.0 * theme$cex, col = theme$subtitle)
+# The same group and deployment keys drive the subtitle, the bars and the
+# reported tables, even when only one half of a mirrored panel has data.
+.tadSubtitle <- function(agg, population, diel) {
+  text <- vapply(agg, function(a) {
+    if (population) return(sprintf("n = %d", a$n))
+    if (is.null(a)) return("no data")
+    if (a$hours < 1 / 60) return(sprintf("%.1f s", a$hours * 3600))
+    if (a$hours < 1) return(sprintf("%.1f min", a$hours * 60))
+    sprintf("%.1f h", a$hours)
+  }, character(1))
+  if (diel) paste("Night", text["night"], "\u00b7 Day", text["day"]) else unname(text)
+}
+
+.tadProfilePage <- function(lay, i, budget, profiles, view, colours, limits, diel, theme) {
+  rows <- lay$pages[[i]]
+  vars <- names(budget$breaks)
+  nv <- length(vars)
+  n <- nrow(rows) * nv
+  slots <- c(1L + seq_len(n), rep(0L, lay$nr * lay$nc - n))
+  m <- matrix(slots, lay$nr, lay$nc, byrow = TRUE)
+  cex <- theme$cex
+  graphics::layout(rbind(rep(1L, lay$nc), m),
+                   heights = c(graphics::lcm(1.9 * cex), rep(1, lay$nr)))
+  graphics::par(family = theme$font.family, cex = 1, mex = cex, mar = rep(0, 4))
+  graphics::plot.new()
+  graphics::plot.window(c(0, 1), c(0, 1), xaxs = "i", yaxs = "i")
+  title <- if (nv == 1L) paste("Time at", .tadVarName(vars[1])) else "Time budgets"
+  if (budget$grouped && view != "population") title <- paste(title, rows$group[1], sep = " \u00b7 ")
+  sub <- switch(view, population = "Mean across deployments \u00b1 SE",
+                deployments = "Observed time per deployment",
+                stacked = "Mean \u00b1 SE and deployment profiles")
+  if (length(lay$pages) > 1L) sub <- sprintf("%s \u00b7 %d/%d", sub, i, length(lay$pages))
+  key.width <- 0
   if (diel) {
-    # right-anchored off its own measured width: a hardcoded x clipped the key on narrow canvases. Each
-    # swatch carries the border the PANEL draws it with, so the key matches the encoding it explains.
-    key <- graphics::legend(0, 0, c("Night", "Day"), fill = c(theme$night, theme$day), horiz = TRUE,
-                            bty = "n", cex = 1.02 * theme$cex, plot = FALSE)
-    graphics::legend(max(0.5, 0.985 - key$rect$w), 0.94, c("Night", "Day"), fill = c(theme$night, theme$day),
-                     border = c(.darkenColor(theme$night), theme$day.border), horiz = TRUE, bty = "n",
-                     cex = 1.02 * theme$cex, text.col = theme$axis)
+    key <- graphics::legend("right", c("Night", "Day"), fill = c(theme$night, theme$day),
+                            border = c(.darkenColor(theme$night), theme$day.border), bty = "n",
+                            horiz = TRUE, cex = 0.93 * cex, text.col = theme$axis)
+    key.width <- key$rect$w
   }
+  banner <- function(label, y, font, colour, scale) {
+    space <- (0.95 - key.width) / graphics::strwidth(label, font = font)
+    graphics::text(0.018, y, label, adj = 0, font = font, col = colour, cex = min(scale * cex, space))
+  }
+  banner(title, 0.69, 2, theme$ink, 1.35)
+  banner(sub, 0.28, 1, theme$subtitle, 0.91)
 
-  for (k in seq_along(panels)) {
-    p <- panels[[k]]; v <- p$v; br <- breaks_by_var[[v]]; row <- ((k - 1L) %/% lay$nc) + 1L; col <- ((k - 1L) %% lay$nc) + 1L
-    ids <- aggs[[k]]$ids; agg <- aggs[[k]]$agg
-    y.axis <- col == 1L || !identical(p$v, panels[[k - 1L]]$v)   # draw the bin axis when the variable changes
-    x.axis <- row == lay$nr || (k + lay$nc) > length(panels)     # bottom of its column
-    # pooled single-variable figures would repeat the banner verbatim, so the panel title is dropped there;
-    # with two variables it identifies the column and is kept (sentence case, matching the banner).
-    ttl_p <- if (grouped) p$g else if (n_var == 1L) NULL else .tadCap1(.tadVarName(v))
-    ttl_col <- if (grouped) gcols[[p$g]] else theme$ink
-    sub_p <- if (grouped) sprintf("n = %d", length(ids)) else NULL
-    # theme$night MEANS night once diel is on; a pooled bar is not night, so it takes the palette instead
-    fill <- if (grouped) gcols[[p$g]] else .themePalette(theme$palette, 1L)[1]
-    .tadProfilePanel(br, agg, diel, theme, fill, .tadLabel(v), .tadXlab(v), ttl_p, ttl_col, sub_p, y.axis, x.axis,
-                     flip.y = .tadFlipY(v),
-                     xmax = if (is.null(xmax_by_var)) NULL else xmax_by_var[[v]])
+  for (k in seq_len(n)) {
+    r <- (k - 1L) %/% nv + 1L
+    v <- vars[(k - 1L) %% nv + 1L]
+    g <- rows$group[r]
+    id <- rows$id[r]
+    population <- is.na(id)
+    source <- if (population) profiles[[v]] else budget$binned[[v]]
+    key <- if (population) g else id
+    agg <- lapply(budget$phases, function(ph) source[[ph]][[key]])
+    names(agg) <- budget$phases
+    label <- if (!population) id else if (budget$grouped && view == "population") g else "Population"
+    if (nv > 1L) label <- paste(label, .tadVarName(v), sep = " \u00b7 ")
+    .tadProfilePanel(budget$breaks[[v]], agg, diel, theme, colours[[g]], .tadLabel(v), .tadXlab(v),
+                     label, if (population) colours[[g]] else theme$ink, .tadSubtitle(agg, population, diel),
+                     y.axis = nv > 1L || (k - 1L) %% lay$nc == 0L,
+                     x.axis = is.null(limits[[v]]) || k + lay$nc > n,
+                     flip.y = .tadFlipY(v), xmax = limits[[v]])
   }
-}
-
-#' Mean +/- SE per bin (length `nb`) across a set of deployments, per phase.
-#' @keywords internal
-#' @noRd
-.tadAggregate <- function(binned_v, ids, phases, nb) {
-  out <- list()
-  for (ph in phases) {
-    cols <- binned_v[[ph]][ids]; cols <- cols[!vapply(cols, is.null, logical(1))]
-    if (!length(cols)) { out[[ph]] <- list(mean = rep(0, nb), se = rep(0, nb)); next }
-    M <- do.call(cbind, cols)                                   # nb x n_deployment
-    out[[ph]] <- list(mean = rowMeans(M, na.rm = TRUE),
-                      se = if (ncol(M) > 1) apply(M, 1, stats::sd, na.rm = TRUE) / sqrt(ncol(M)) else rep(0, nb))
-  }
-  out
 }
 
 #' One profile panel: equal-height bin bands, single or diel-mirrored, mean +/- SE.
@@ -2516,34 +2531,47 @@
                              flip.y, xmax = NULL) {
   nb <- length(breaks) - 1L; cex <- theme$cex
   if (diel) { L <- agg[["night"]]; R <- agg[["day"]] } else { L <- NULL; R <- agg[["all"]] }
-  if (is.null(xmax)) xmax <- max(c(R$mean + R$se, if (!is.null(L)) L$mean + L$se), 0.001, na.rm = TRUE) * 1.04
+  if (is.null(xmax)) {
+    peak <- max(.tadPeak(R), .tadPeak(L))
+    xmax <- if (peak > 0) 1.04 * peak else 100
+  }
   xlim <- if (diel) c(-xmax, xmax) else c(0, xmax)
   # mar is CONSTANT across every panel of a figure - varying it by which axes get drawn made the plot
   # regions different sizes, so the same bin was a different physical height in adjacent panels and the
   # frames did not line up. Only the drawing calls below are gated on y.axis / x.axis.
-  # Margins trimmed to hand the width to the panel. The figure's own width is floored by the banner
-  # strip (see .tadFigSize), so on a single-variable figure the only way to widen the data region is
-  # to take it back from the chrome. The left margin still clears the widest bin label.
-  graphics::par(mar = c(3.5, 4.6, 1.9, 0.9), mgp = c(3, 0.55, 0), tcl = -0.22)      # mgp[1] unused: titles are mtext-placed
+  graphics::par(mar = c(3.1, 5.25, 2.4, 0.9), mgp = c(3, 0.55, 0), tcl = -0.22)
   # bin 1 holds the lowest values, so a flipped axis puts it at the top (shallowest depth first) and a
   # conventional one at the bottom (coldest temperature first); the labels ride the bins either way
   ylim <- if (isTRUE(flip.y)) c(nb + 0.5, 0.5) else c(0.5, nb + 0.5)
   graphics::plot(NA, xlim = xlim, ylim = ylim, axes = FALSE, xlab = "", ylab = "", xaxs = "i", yaxs = "i")
-  gx <- pretty(c(0, xmax), 4); gx <- gx[gx <= xmax]                                  # pretty() overshoots xlim
-  at <- if (diel) sort(unique(c(-gx, gx))) else gx                                   # sorted, no duplicated 0
+  gx <- pretty(c(0, xmax), if (diel) 3 else 4)
+  gx <- gx[gx <= xmax]
+  # Thin from zero outwards on both sides. Letting axis() drop labels
+  # from the left can remove the centre tick on a mirrored profile.
+  step <- max(graphics::strwidth(paste0(gx, "% "), cex = 0.85 * cex))
+  if (length(gx) > 2L && gx[2] - gx[1] < step) gx <- gx[seq(1, length(gx), by = 2L)]
+  at <- if (diel) sort(unique(c(-gx, gx))) else gx
   graphics::rect(xlim[1], 0.5, xlim[2], nb + 0.5, col = theme$panel, border = NA)
   graphics::abline(v = at[at != 0], col = theme$grid, lwd = 0.6)                     # subtle grid
   # Each bar is outlined in a darker shade of its OWN fill. A contrasting border (white, grey) reads as
   # a separate element and fragments the stack; a border in the same hue reads as definition and keeps
   # the profile cohesive. `day.border` stays the documented override for the day bar.
   bar <- function(x0, x1, b, col, bord) graphics::rect(x0, b - 0.5, x1, b + 0.5, col = grDevices::adjustcolor(col, theme$bar.alpha), border = bord, lwd = 0.6)
-  for (b in seq_len(nb)) {
-    if (diel) { bar(-L$mean[b], 0, b, theme$night, .darkenColor(theme$night)); bar(0, R$mean[b], b, theme$day, theme$day.border) }
-    else bar(0, R$mean[b], b, fill, .darkenColor(fill))
+  left <- any(is.finite(L$mean))
+  right <- any(is.finite(R$mean))
+  if (left) bar(-L$mean, 0, seq_len(nb), theme$night, .darkenColor(theme$night))
+  if (right) {
+    if (diel) bar(0, R$mean, seq_len(nb), theme$day, theme$day.border)
+    else bar(0, R$mean, seq_len(nb), fill, .darkenColor(fill))
   }
-  # SE whiskers, drawn as conventional T-bars (stem + a cap at each end). Bins with no spread are SKIPPED
-  # rather than drawn as a bare cap on the bar's edge, which would read as a measured zero-width interval
-  # when it actually means a single deployment contributed (.tadAggregate sets se = 0 when ncol == 1).
+  # Missing cells are explicitly labelled, never drawn as measured zeroes.
+  if (!left && !right) {
+    graphics::text(mean(xlim), (nb + 1) / 2, "No data", col = theme$subtitle, cex = 0.92 * cex)
+  } else if (diel && (!left || !right)) {
+    graphics::text(if (left) xmax / 2 else -xmax / 2, (nb + 1) / 2,
+                   "No data", col = theme$subtitle, cex = 0.82 * cex)
+  }
+  # SE whiskers apply only to populations with measured variation.
   err <- function(m, se, sgn) {
     ok <- is.finite(m) & is.finite(se) & se > 0
     if (!any(ok)) return(invisible(NULL))
@@ -2557,25 +2585,25 @@
     graphics::segments(lo, y - cap, lo, y + cap, col = ec, lwd = 0.9)
     graphics::segments(hi, y - cap, hi, y + cap, col = ec, lwd = 0.9)
   }
-  if (diel) { err(L$mean, L$se, -1); err(R$mean, R$se, 1) } else err(R$mean, R$se, 1)
-  if (diel) graphics::abline(v = 0, col = theme$axis, lwd = 1.2)
-  # axes (type sizes lifted onto the package band - these were the smallest in the plot* family)
-  graphics::axis(1, at = at, labels = if (x.axis) paste0(abs(at), "%") else FALSE,
+  if (left) err(L$mean, L$se, -1)
+  if (right) err(R$mean, R$se, 1)
+  if (diel && (left || right)) graphics::abline(v = 0, col = theme$axis, lwd = 1.2)
+  graphics::axis(1, at = at, labels = if (x.axis) paste0(abs(at), "%") else FALSE, gap.axis = 0,
                  col = NA, col.ticks = theme$axis, col.axis = theme$axis, cex.axis = 0.85 * cex)
   if (y.axis) {
-    # every bin keeps its label: the figure height now scales with nb (see .tadFigSize), so the old
-    # every-other-bin thinning is unnecessary - and it used to delete the open-top ">X" label whenever
-    # nb was even, leaving the deepest stratum anonymous.
     graphics::axis(2, at = seq_len(nb), labels = .binLabels(breaks), las = 1, col = NA,
                    col.ticks = theme$axis, col.axis = theme$axis, cex.axis = 0.72 * cex)
-    # line 3.6, not 4.2: the left margin was trimmed to widen the panel, and a title placed at the old
-    # offset is centred beyond the canvas edge and loses its first character.
-    graphics::mtext(ylab, 2, line = 3.6, col = theme$ink, cex = 0.95 * cex, font = 2)
+    graphics::mtext(ylab, 2, line = 4.1, col = theme$ink, cex = 0.88 * cex, font = 2)
   }
-  if (x.axis) graphics::mtext(xlab, 1, line = 2.4, col = theme$axis, cex = 0.95 * cex)
+  fit <- function(label, size, font = 1) {
+    min(size * cex, graphics::par("pin")[1] / graphics::strwidth(label, "inches", font = font))
+  }
+  if (x.axis) graphics::mtext(xlab, 1, line = 2, col = theme$axis, cex = fit(xlab, 0.87))
   if (!is.null(title))
-    graphics::mtext(title, 3, line = if (is.null(subtitle)) 0.5 else 0.95, adj = 0, font = 2, col = title.col, cex = 1.0 * cex)
-  if (!is.null(subtitle)) graphics::mtext(subtitle, 3, line = 0.1, adj = 0, col = theme$subtitle, cex = 0.72 * cex)
+    graphics::mtext(title, 3, line = if (is.null(subtitle)) 0.5 else 1.22, adj = 0,
+                    font = 2, col = title.col, cex = fit(title, 1, 2))
+  if (!is.null(subtitle)) graphics::mtext(subtitle, 3, line = 0.23, adj = 0,
+                                          col = theme$subtitle, cex = fit(subtitle, 0.78))
   graphics::box(col = theme$axis)                                # full border, matching the themed axes
 }
 
@@ -2586,21 +2614,16 @@
 #' Render a themed deployment x bin heatmap per variable, sharing a colour bar.
 #' @keywords internal
 #' @noRd
-.tadRenderHeatmaps <- function(binned, breaks_by_var, variable, loaded, order.by, theme, grouped) {
+.tadRenderHeatmaps <- function(binned, breaks_by_var, variable, ord, theme) {
   pal <- grDevices::colorRampPalette(theme$sequential)(100)
-  ids0 <- names(loaded)
-  ord <- switch(order.by,
-                median = ids0[order(vapply(loaded, function(d) {
-                  z <- d$series[[variable[1]]]; z <- z[is.finite(z)]
-                  if (!length(z)) NA_real_ else stats::median(z)
-                }, numeric(1)), na.last = TRUE)],
-                id = sort(ids0), ids0)
   # cbind DROPS deployments with no column for this variable, so the label vector has to be subset the
   # same way - otherwise column k is drawn under the k-th id of the full list and every column after a
   # gap is captioned with the wrong animal.
   ord_by_var <- lapply(variable, function(v) ord[!vapply(binned[[v]][["all"]][ord], is.null, logical(1))])
   names(ord_by_var) <- variable
-  mats <- lapply(variable, function(v) do.call(cbind, binned[[v]][["all"]][ord_by_var[[v]]]))
+  mats <- lapply(variable, function(v) {
+    do.call(cbind, lapply(binned[[v]][["all"]][ord_by_var[[v]]], function(z) z$mean))
+  })
   zmax <- max(vapply(mats, function(M) max(M, na.rm = TRUE), numeric(1)), 1)
   n_var <- length(variable)
   graphics::layout(matrix(seq_len(n_var + 1L), 1), widths = c(rep(1, n_var), graphics::lcm(3.0)))

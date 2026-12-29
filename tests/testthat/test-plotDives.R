@@ -311,7 +311,7 @@ test_that("the three `group` spec forms resolve to the same per-deployment label
 })
 
 test_that("a deployment the grouping does not cover keeps its slot, in a trailing (ungrouped) block", {
-  # Deliberately UNLIKE plotTimeAtDepth, which omits an ungrouped deployment from its facets. Here every
+  # Deliberately UNLIKE plotTimeBudgets, which omits an ungrouped deployment from its facets. Here every
   # deployment owns a column, so dropping one would mean a figure that claims a cohort and shows part.
   dm  <- .pdGrouped()
   grp <- .pdGroups(dm, "ID", c(A = "north", B = "south", C = "north"))

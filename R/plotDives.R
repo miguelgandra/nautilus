@@ -10,7 +10,7 @@
 #' comparison and the raw material behind it are then visible together.
 #'
 #' It computes nothing [diveMetrics()] has not already computed. For a per-sample distribution see
-#' [plotDistributions()], for a time budget [plotTimeAtDepth()], for the depth trace itself
+#' [plotDistributions()], for a time budget [plotTimeBudgets()], for the depth trace itself
 #' [plotDepthProfiles()], and for detector quality control the `plot.file` argument of
 #' [detectDives()].
 #'
@@ -76,7 +76,7 @@
 #'   `n_dives`, `n_used`, `n_censored`, `n_unsupported`, `median`, `q25`, `q75`, `min`, `max`,
 #'   `reference`, `direction`, `drawn`, plus `n_trimmed` and `axis_max` recording how many dives `trim`
 #'   pinned to the axis edge and where that edge fell - so the figure can be reproduced from the table.
-#' @seealso [diveMetrics()], [detectDives()], [plotDistributions()], [plotTimeAtDepth()]
+#' @seealso [diveMetrics()], [detectDives()], [plotDistributions()], [plotTimeBudgets()]
 #' @examples
 #' \dontrun{
 #' tag <- detectDives(processed, control = diveControl(depth.threshold = 5))

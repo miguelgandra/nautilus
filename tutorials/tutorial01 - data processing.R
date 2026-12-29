@@ -789,22 +789,26 @@ dist_summary <- plotDistributions(data      = list.files("./data interim/06_tail
 # STEP 16. Map how the cohort uses the water column                            #
 ################################################################################
 
-# plotTimeAtDepth() summarises time spent across depth or temperature bins,
-# optionally separating day and night or comparing groups. The underlying
-# per-bin summaries are also returned invisibly.
+# Time budgets weight samples by duration and give each contributing deployment
+# equal weight in the population mean. With coordinates, night and day each sum
+# to 100 percent. Keep the fine surface bins for depth and use half-degree bins
+# for temperature. For oxygen-equipped tags, add "oxygen" to variable.
 
-tad_summary <- plotTimeAtDepth(data      = list.files("./data interim/06_tailbeats", full.names = TRUE),
-                               variable  = c("depth", "temp"),   # depth-use and thermal-use side by side
-                               diel      = TRUE,                 # mirror night vs day (needs coordinates)
-                               style     = "profile",            # or "heatmap" for a cohort-by-depth grid
-                               plot      = FALSE,
-                               plot.file = "./plots/time-at-depth.pdf")
+budget_files <- list.files("./data interim/06_tailbeats", pattern = "[.]rds$", full.names = TRUE)
+budgets <- plotTimeBudgets(data      = budget_files,
+                           variable  = c("depth", "temp"),
+                           bin.width = c(temp = 0.5),
+                           diel      = TRUE,
+                           plot      = FALSE,
+                           plot.file = "./plots/time-budgets.pdf")
 
-# Compare groups using a theme preset:
-# plotTimeAtDepth(profile_files,
-#                 group = "sex",
-#                 theme = plotTheme("minimal"),
-#                 plot.file = "./plots/tad-by-sex.pdf")
+head(budgets$deployments)  # Hours and percentage per bin
+head(budgets$population)   # Mean, SD, SE and contributing deployment count
+
+# To compare deployments within groups when sex is available in the metadata:
+# plotTimeBudgets(budget_files, view = "deployments", group.by = "sex",
+#                 theme = plotTheme("minimal"), plot = FALSE,
+#                 plot.file = "./plots/time-budgets-by-sex.pdf")
 
 
 ################################################################################

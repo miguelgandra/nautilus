@@ -87,7 +87,7 @@ interquartile marker over the top, for one or more metrics from \code{\link[=div
 comparison and the raw material behind it are then visible together.
 
 It computes nothing \code{\link[=diveMetrics]{diveMetrics()}} has not already computed. For a per-sample distribution see
-\code{\link[=plotDistributions]{plotDistributions()}}, for a time budget \code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}, for the depth trace itself
+\code{\link[=plotDistributions]{plotDistributions()}}, for a time budget \code{\link[=plotTimeBudgets]{plotTimeBudgets()}}, for the depth trace itself
 \code{\link[=plotDepthProfiles]{plotDepthProfiles()}}, and for detector quality control the \code{plot.file} argument of
 \code{\link[=detectDives]{detectDives()}}.
 }
@@ -122,5 +122,5 @@ plotDives(dm, metrics = "max_depth_m", plot = FALSE, plot.file = "./plots/dives.
 }
 }
 \seealso{
-\code{\link[=diveMetrics]{diveMetrics()}}, \code{\link[=detectDives]{detectDives()}}, \code{\link[=plotDistributions]{plotDistributions()}}, \code{\link[=plotTimeAtDepth]{plotTimeAtDepth()}}
+\code{\link[=diveMetrics]{diveMetrics()}}, \code{\link[=detectDives]{detectDives()}}, \code{\link[=plotDistributions]{plotDistributions()}}, \code{\link[=plotTimeBudgets]{plotTimeBudgets()}}
 }

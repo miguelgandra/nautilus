@@ -68,6 +68,19 @@
   validated against stationary and at-sea Fastloc captures. This improves
   fix accuracy and reduces ambiguous solutions.
 
+## Time budgets
+
+* `plotTimeBudgets()` shows population, deployment or stacked profiles for
+  any number of numeric variables. Use named bin widths, counts or break
+  lists for variables with different units. Grouped and day/night comparisons
+  work in every view. Stacked pages repeat the full group mean.
+* The returned `deployments` and `population` tables include time per bin and
+  equal-deployment statistics respectively. Each variable and phase reports
+  its own contributing deployment count. Use `plot = FALSE` to compute only.
+* `plotTimeAtDepth()` is deprecated. Remove `style` and use
+  `plotTimeBudgets(...)$deployments` for the original table. The old entry
+  point retains its positional arguments and heatmaps for one release.
+
 ## Cohort distributions
 
 * `plotDistributions()` gives each contributing deployment equal weight by

@@ -238,10 +238,17 @@ record of how it was made.
 
 ### Then branch by question
 
-**Summaries and figures** &mdash; per-animal and cohort-level summary tables, depth
-profiles, time-at-depth distributions and comparisons of kinematic variables across
+**Summaries and figures** &mdash; deployment and cohort summaries, depth
+profiles, time budgets and comparisons of kinematic variables across
 deployments, with a single function to set a consistent visual style.<br/>
-`summarizeTagData()` &middot; `plotDepthProfiles()` &middot; `plotTimeAtDepth()` &middot; `plotDistributions()` &middot; `plotTheme()`
+`summarizeTagData()` &middot; `plotDepthProfiles()` &middot; `plotTimeBudgets()` &middot; `plotDistributions()` &middot; `plotTheme()`
+
+Use `plotTimeBudgets(tags, variable = c("depth", "temp"), view = "stacked")` to
+compare deployment profiles with the population mean. Each deployment contributes
+equally to the mean for each variable and phase. Use `view = "deployments"` for
+individual profiles or keep the default `"population"` for the mean and SE.
+With `plot = FALSE` and no PDF path, the function returns the `deployments` and
+`population` tables without drawing.
 
 **Dive analysis** &mdash; detects vertical excursions and reduces each to one row of
 metrics. A dive must pass a deeper threshold to begin and return above a shallower one to
